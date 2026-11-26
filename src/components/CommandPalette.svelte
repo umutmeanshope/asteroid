@@ -25,6 +25,8 @@
     { id: "live", title: "Toggle live preview", icon: "sparkle", run: () => void app.updateSettings({ livePreview: !app.settings.livePreview }) },
     { id: "sync", title: app.vault?.sync?.provider === "git" ? "Sync with GitHub" : "Sync with Google Drive", icon: "sync", run: () => void app.syncNow() },
     { id: "close-tab", title: "Close tab", icon: "xmark", shortcut: `${modKey} W`, run: () => app.activeId && app.closeTab(app.activeId) },
+    { id: "move-tab-left", title: "Move tab left", icon: "chevron-left", shortcut: `${modKey} ⇧ PgUp`, run: () => app.moveActiveTab(-1) },
+    { id: "move-tab-right", title: "Move tab right", icon: "chevron-right", shortcut: `${modKey} ⇧ PgDn`, run: () => app.moveActiveTab(1) },
     {
       id: "settings",
       title: "Settings",

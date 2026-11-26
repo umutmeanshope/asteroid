@@ -378,6 +378,22 @@ class AppState {
     this.saveWorkspace();
   }
 
+  /** Moves a tab to `to` (an index in the tab list as it is now). */
+  moveTab(id: string, to: number) {
+    const from = this.tabs.findIndex((t) => t.id === id);
+    to = Math.max(0, Math.min(this.tabs.length - 1, to));
+    if (from < 0 || from === to) return;
+    const [tab] = this.tabs.splice(from, 1);
+    this.tabs.splice(to, 0, tab);
+    this.saveWorkspace();
+  }
+
+  /** Moves the active tab one place left (-1) or right (1). */
+  moveActiveTab(step: number) {
+    const index = this.tabs.findIndex((t) => t.id === this.activeId);
+    if (index >= 0) this.moveTab(this.tabs[index].id, index + step);
+  }
+
   cycleTab(step: number) {
     if (this.tabs.length < 2) return;
     const index = this.tabs.findIndex((t) => t.id === this.activeId);

@@ -47,6 +47,8 @@
     else if (key === "n") run(() => void app.newNote());
     else if (key === "e") run(() => app.toggleMode());
     else if (key === "w" && app.activeId) run(() => app.closeTab(app.activeId!));
+    else if (e.shiftKey && key === "pageup") run(() => app.moveActiveTab(-1));
+    else if (e.shiftKey && key === "pagedown") run(() => app.moveActiveTab(1));
     else if (key === "f" && e.shiftKey)
       run(() => {
         app.sidebarOpen = true;
