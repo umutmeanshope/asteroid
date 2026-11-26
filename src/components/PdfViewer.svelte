@@ -6,6 +6,7 @@
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { flatten, loadOutline, resolveDest, type OutlineItem } from "../lib/pdfOutline";
   import { renderLinks, type LinkTarget } from "../lib/pdfLinks";
+  import { findTarget, renderTarget, type RenderedTarget } from "../lib/pdfPreview";
   import { extractPageText, findInPage, type Layer, type Match, type PageText, paintHighlights } from "../lib/pdfSearch";
   import { app } from "../lib/state.svelte";
   import { debounce, isMac } from "../lib/util";
@@ -103,9 +104,89 @@
       return;
     }
     if (!doc) return;
+    hidePreview(true);
     const { page, top } = await resolveDest(doc, target.dest as Parameters<typeof resolveDest>[1]);
     if (page !== null) await scrollToDest(page, top);
   }
+
+  // ---------- link previews ----------
+  // Hovering an internal link (a citation, figure, section) shows where it
+  // goes: that column of the target page, scrollable, with the target marked.
+  type Preview = (RenderedTarget & { page: number }) | null;
+  let root: HTMLDivElement | undefined = $state();
+  let preview = $state.raw<{ dest: unknown; content: NonNullable<Preview>; x: number; y: number; width: number; height: number; below: boolean } | null>(
+    null,
+  );
+  let previewBox: HTMLDivElement | undefined = $state();
+  const previews = new Map<string, Promise<Preview>>();
+  let showTimer: ReturnType<typeof setTimeout> | undefined;
+  let hideTimer: ReturnType<typeof setTimeout> | undefined;
+  let hoverRun = 0;
+  /** Preview width for a typical column; wide single-column pages may use the max. */
+  const PREVIEW_WIDTH = 540;
+  const MAX_PREVIEW_WIDTH = 760;
+  const PREVIEW_HEIGHT = 360;
+  /** Padding and scrollbar inside the preview. */
+  const PREVIEW_CHROME = 32;
+
+  function previewFor(dest: unknown): Promise<Preview> {
+    const key = JSON.stringify(dest);
+    let p = previews.get(key);
+    if (!p) {
+      p = (async () => {
+        const { page, top, left } = await resolveDest(doc!, dest as Parameters<typeof resolveDest>[1]);
+        if (page === null) return null;
+        const target = await findTarget(doc!, page, top, left, typeof dest === "string" ? dest : undefined);
+        return { ...(await renderTarget(doc!, target, PREVIEW_WIDTH - PREVIEW_CHROME)), page };
+      })().catch(() => null);
+      previews.set(key, p);
+    }
+    return p;
+  }
+
+  function hoverLink(target: { dest: unknown }, link: HTMLElement) {
+    clearTimeout(hideTimer);
+    clearTimeout(showTimer);
+    if (preview && preview.dest === target.dest) return;
+    const run = ++hoverRun;
+    showTimer = setTimeout(async () => {
+      const content = await previewFor(target.dest);
+      if (run !== hoverRun || !content || !root) return;
+      const box = root.getBoundingClientRect();
+      const r = link.getBoundingClientRect();
+      const width = Math.min(Math.max(PREVIEW_WIDTH, content.width + PREVIEW_CHROME), MAX_PREVIEW_WIDTH, box.width - 24);
+      const roomBelow = box.bottom - r.bottom - 80; // leave the zoom bar clear
+      const roomAbove = r.top - box.top - 16;
+      const below = roomBelow >= PREVIEW_HEIGHT || roomBelow >= roomAbove;
+      const height = Math.max(140, Math.min(PREVIEW_HEIGHT, below ? roomBelow : roomAbove));
+      preview = {
+        dest: target.dest,
+        content,
+        x: Math.max(12, Math.min(r.left - box.left - 24, box.width - width - 12)),
+        y: below ? r.bottom - box.top + 6 : r.top - box.top - 6,
+        width,
+        height,
+        below,
+      };
+    }, 280);
+  }
+
+  function hidePreview(now = false) {
+    clearTimeout(showTimer);
+    clearTimeout(hideTimer);
+    hoverRun++;
+    if (now) preview = null;
+    else hideTimer = setTimeout(() => (preview = null), 220);
+  }
+
+  // Show the page and scroll it so the mark sits a third of the way down.
+  $effect(() => {
+    if (!previewBox || !preview) return;
+    const { element, markTop, markLeft, markHeight } = preview.content;
+    previewBox.replaceChildren(element);
+    previewBox.scrollTop = Math.max(0, markTop - Math.max(16, (previewBox.clientHeight - markHeight) / 3));
+    previewBox.scrollLeft = Math.max(0, markLeft - 12);
+  });
 
   // Keep the current section visible in a long outline.
   $effect(() => {
@@ -285,7 +366,10 @@
       holder.style.setProperty("--total-scale-factor", String(target));
       holder.style.setProperty("--user-unit", "1");
       const layer = new pdfModule!.pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: textLayer, viewport });
-      await Promise.all([layer.render(), renderLinks(page, viewport, linkLayer, followLink).catch(() => {})]);
+      await Promise.all([
+        layer.render(),
+        renderLinks(page, viewport, linkLayer, { open: followLink, hover: hoverLink, leave: () => hidePreview() }).catch(() => {}),
+      ]);
       if (rendered.get(n) !== entry) return;
       layers.set(n, { divs: layer.textDivs, strs: layer.textContentItemsStr });
       if (matches.some((m) => m.page === n)) {
@@ -319,6 +403,7 @@
 
   function onScroll() {
     if (!scroller) return;
+    if (preview) hidePreview(true);
     const mid = scroller.scrollTop + scroller.clientHeight / 3;
     let y = 16;
     for (let i = 0; i < sizes.length; i++) {
@@ -396,6 +481,8 @@
 
     return () => {
       cancelled = true;
+      clearTimeout(showTimer);
+      clearTimeout(hideTimer);
       observer?.disconnect();
       resize?.disconnect();
       for (const r of rendered.values()) r.task?.cancel();
@@ -406,7 +493,7 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-<div class="pdf" class:with-outline={app.pdfOutlineOpen && !!doc}>
+<div class="pdf" class:with-outline={app.pdfOutlineOpen && !!doc} bind:this={root}>
   {#if error}
     <div class="state"><Icon name="warning" size={30} stroke={1.4} /><p>Could not open PDF: {error}</p></div>
   {:else if !doc}
@@ -423,6 +510,29 @@
       ></div>
     {/each}
   </div>
+
+  {#if preview?.content}
+    {@const dest = preview.dest}
+    <div
+      class="link-preview glass"
+      class:above={!preview.below}
+      style:left="{preview.x}px"
+      style:top="{preview.y}px"
+      style:width="{preview.width}px"
+      style:height="{preview.height}px"
+      role="dialog"
+      aria-label="Link preview"
+      tabindex="-1"
+      onpointerenter={() => clearTimeout(hideTimer)}
+      onpointerleave={() => hidePreview()}
+    >
+      <div class="sheet" bind:this={previewBox}></div>
+      <button class="go" onclick={() => followLink({ dest })}>
+        Go to page {preview.content.page}
+        <Icon name="chevron-right" size={11} stroke={2.2} />
+      </button>
+    </div>
+  {/if}
 
   {#if doc && app.pdfOutlineOpen}
     <aside class="outline glass" aria-label="Table of contents">
@@ -589,6 +699,63 @@
     cursor: pointer;
   }
   .page :global(.pdf-link:hover) {
+    background: var(--accent-tint);
+  }
+  .link-preview {
+    position: absolute;
+    z-index: 4;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 8px 4px;
+    border-radius: 14px;
+    background: var(--glass-strong);
+    box-shadow: var(--shadow-lg);
+    animation: preview-in 140ms var(--ease-out);
+  }
+  .link-preview.above {
+    transform: translateY(-100%);
+  }
+  @keyframes preview-in {
+    from {
+      opacity: 0;
+    }
+  }
+  .link-preview .sheet {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border-radius: 8px;
+    background: #fff;
+    box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.1);
+  }
+  .link-preview .sheet :global(canvas) {
+    display: block;
+  }
+  /* The reference, caption or section the link points to. */
+  .link-preview .sheet :global(.preview-mark) {
+    border-radius: 3px;
+    background: rgb(255 214 10 / 0.32);
+    box-shadow: 0 0 0 1.5px rgb(255 159 10 / 0.75);
+    mix-blend-mode: multiply;
+    pointer-events: none;
+  }
+  .link-preview .go {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-end;
+    gap: 3px;
+    height: 24px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--r-pill);
+    background: transparent;
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .link-preview .go:hover {
     background: var(--accent-tint);
   }
   .state {

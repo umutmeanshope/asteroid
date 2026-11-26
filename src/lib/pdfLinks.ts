@@ -9,16 +9,20 @@ export type LinkTarget = { url: string } | { dest: unknown };
 /** Only protocols that make sense to hand to the system. */
 const SAFE = /^(https?:|mailto:)/i;
 
+export interface LinkHandlers {
+  /** A link was clicked. */
+  open: (target: LinkTarget) => void;
+  /** The pointer went onto an internal link. */
+  hover?: (target: { dest: unknown }, link: HTMLElement) => void;
+  /** The pointer left an internal link. */
+  leave?: () => void;
+}
+
 /**
  * Adds one transparent anchor per link annotation to `container`, positioned
- * over the link's rectangle. `onLink` receives what was clicked.
+ * over the link's rectangle.
  */
-export async function renderLinks(
-  page: PDFPageProxy,
-  viewport: PageViewport,
-  container: HTMLElement,
-  onLink: (target: LinkTarget) => void,
-): Promise<void> {
+export async function renderLinks(page: PDFPageProxy, viewport: PageViewport, container: HTMLElement, on: LinkHandlers): Promise<void> {
   const annotations = await page.getAnnotations({ intent: "display" });
   for (const a of annotations) {
     if (a.subtype !== "Link" || !Array.isArray(a.rect)) continue;
@@ -39,12 +43,15 @@ export async function renderLinks(
       link.href = target.url;
       link.title = target.url;
     } else {
+      const internal = target;
       link.href = "#";
+      link.addEventListener("pointerenter", () => on.hover?.(internal, link));
+      link.addEventListener("pointerleave", () => on.leave?.());
     }
     const chosen = target;
     link.addEventListener("click", (e) => {
       e.preventDefault();
-      onLink(chosen);
+      on.open(chosen);
     });
     container.append(link);
   }

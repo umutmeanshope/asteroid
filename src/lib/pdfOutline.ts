@@ -42,19 +42,20 @@ export async function loadOutline(doc: PDFDocumentProxy): Promise<OutlineItem[]>
   return convert(raw, "");
 }
 
-/** Named or explicit destination → page and top. Malformed ones resolve to nothing. */
-export async function resolveDest(doc: PDFDocumentProxy, dest: RawItem["dest"]): Promise<{ page: number | null; top: number | null }> {
+/** Named or explicit destination → page, top and left. Malformed ones resolve to nothing. */
+export async function resolveDest(doc: PDFDocumentProxy, dest: RawItem["dest"]): Promise<{ page: number | null; top: number | null; left: number | null }> {
   try {
     const explicit = typeof dest === "string" ? await doc.getDestination(dest) : dest;
-    if (!Array.isArray(explicit) || explicit.length === 0) return { page: null, top: null };
+    if (!Array.isArray(explicit) || explicit.length === 0) return { page: null, top: null, left: null };
     const ref = explicit[0];
     const index = typeof ref === "number" ? ref : await doc.getPageIndex(ref);
     // [ref, {name: "XYZ"}, left, top, zoom] | [ref, {name: "FitH"}, top] | ...
     const mode = (explicit[1] as { name?: string } | undefined)?.name;
     const top = mode === "XYZ" ? explicit[3] : mode === "FitH" || mode === "FitBH" ? explicit[2] : mode === "FitR" ? explicit[5] : null;
-    return { page: index + 1, top: typeof top === "number" ? top : null };
+    const left = mode === "XYZ" || mode === "FitR" ? explicit[2] : null;
+    return { page: index + 1, top: typeof top === "number" ? top : null, left: typeof left === "number" ? left : null };
   } catch {
-    return { page: null, top: null };
+    return { page: null, top: null, left: null };
   }
 }
 
