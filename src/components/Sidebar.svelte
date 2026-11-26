@@ -159,7 +159,11 @@
     height: 46px;
     padding: 6px 8px 0 8px;
   }
+  /* Room for the macOS window buttons, and the row centred on their line,
+     36px from the window top (see Toolbar.svelte). */
   :global(.mac) .head {
+    height: 40px;
+    padding-top: 0;
     padding-left: 76px;
   }
   .vault {

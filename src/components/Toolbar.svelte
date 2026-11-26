@@ -92,7 +92,15 @@
     padding: 0 12px;
     flex: none;
   }
+  /* macOS: the window buttons sit over the app (titleBarStyle Overlay) at
+     trafficLightPosition in tauri.conf.json, centred 36px from the top. That
+     is the middle of the sidebar's header row, so the toolbar row is moved
+     down to the same line: the buttons then fit with the sidebar open (in its
+     header) or hidden (in the toolbar's left padding below). Keep these in
+     step with that setting. */
   :global(.mac) .toolbar {
+    height: calc(var(--toolbar-h) + 10px);
+    padding-top: 10px;
     padding-left: 12px;
   }
   :global(.mac) :global(.workspace:not(.sidebar-open)) .toolbar {
