@@ -26,7 +26,7 @@ export async function loadOutline(doc: PDFDocumentProxy): Promise<OutlineItem[]>
     Promise.all(
       items.map(async (item, i) => {
         const id = prefix ? `${prefix}.${i}` : String(i);
-        const { page, top } = await resolve(doc, item.dest);
+        const { page, top } = await resolveDest(doc, item.dest);
         return {
           id,
           title: item.title.trim() || "Untitled",
@@ -43,7 +43,7 @@ export async function loadOutline(doc: PDFDocumentProxy): Promise<OutlineItem[]>
 }
 
 /** Named or explicit destination → page and top. Malformed ones resolve to nothing. */
-async function resolve(doc: PDFDocumentProxy, dest: RawItem["dest"]): Promise<{ page: number | null; top: number | null }> {
+export async function resolveDest(doc: PDFDocumentProxy, dest: RawItem["dest"]): Promise<{ page: number | null; top: number | null }> {
   try {
     const explicit = typeof dest === "string" ? await doc.getDestination(dest) : dest;
     if (!Array.isArray(explicit) || explicit.length === 0) return { page: null, top: null };

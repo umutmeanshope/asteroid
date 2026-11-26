@@ -4,7 +4,8 @@
   import { api, message } from "../lib/api";
   import type { PDFDocumentProxy, RenderTask } from "../lib/pdf";
   import { openUrl } from "@tauri-apps/plugin-opener";
-  import { flatten, loadOutline, type OutlineItem } from "../lib/pdfOutline";
+  import { flatten, loadOutline, resolveDest, type OutlineItem } from "../lib/pdfOutline";
+  import { renderLinks, type LinkTarget } from "../lib/pdfLinks";
   import { extractPageText, findInPage, type Layer, type Match, type PageText, paintHighlights } from "../lib/pdfSearch";
   import { app } from "../lib/state.svelte";
   import { debounce, isMac } from "../lib/util";
@@ -79,15 +80,31 @@
       void openUrl(item.url).catch(() => {});
       return;
     }
-    if (!doc || item.page === null || !scroller) return;
-    const holder = scroller.querySelector<HTMLDivElement>(`[data-page="${item.page}"]`);
+    if (item.page !== null) await scrollToDest(item.page, item.top);
+  }
+
+  /** Scrolls to a page and, if given, a position on it (PDF units from the bottom). */
+  async function scrollToDest(page: number, top: number | null) {
+    if (!doc || !scroller) return;
+    const holder = scroller.querySelector<HTMLDivElement>(`[data-page="${page}"]`);
     if (!holder) return;
     let offset = 0;
-    if (item.top !== null) {
-      const viewport = (await doc.getPage(item.page)).getViewport({ scale });
-      offset = Math.max(0, viewport.convertToViewportPoint(0, item.top)[1] - 12);
+    if (top !== null) {
+      const viewport = (await doc.getPage(page)).getViewport({ scale });
+      offset = Math.max(0, viewport.convertToViewportPoint(0, top)[1] - 12);
     }
     scroller.scrollTo({ top: holder.offsetTop + offset });
+  }
+
+  /** A link on a page was clicked. */
+  async function followLink(target: LinkTarget) {
+    if ("url" in target) {
+      void openUrl(target.url).catch(() => {});
+      return;
+    }
+    if (!doc) return;
+    const { page, top } = await resolveDest(doc, target.dest as Parameters<typeof resolveDest>[1]);
+    if (page !== null) await scrollToDest(page, top);
   }
 
   // Keep the current section visible in a long outline.
@@ -261,12 +278,14 @@
 
       const textLayer = document.createElement("div");
       textLayer.className = "textLayer";
-      holder.replaceChildren(canvas, textLayer);
+      const linkLayer = document.createElement("div");
+      linkLayer.className = "linkLayer";
+      holder.replaceChildren(canvas, textLayer, linkLayer);
       holder.style.setProperty("--scale-factor", String(target));
       holder.style.setProperty("--total-scale-factor", String(target));
       holder.style.setProperty("--user-unit", "1");
       const layer = new pdfModule!.pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: textLayer, viewport });
-      await layer.render();
+      await Promise.all([layer.render(), renderLinks(page, viewport, linkLayer, followLink).catch(() => {})]);
       if (rendered.get(n) !== entry) return;
       layers.set(n, { divs: layer.textDivs, strs: layer.textContentItemsStr });
       if (matches.some((m) => m.page === n)) {
@@ -534,10 +553,7 @@
   .pdf {
     position: absolute;
     inset: 0;
-    background: var(--window);
-  }
-  :global([data-appearance="light"]) .pdf {
-    background: #e9e9ee;
+    background: var(--surface);
   }
   .scroller {
     position: absolute;
@@ -559,6 +575,21 @@
   }
   .page :global(canvas) {
     display: block;
+  }
+  /* Links sit above the text layer; selecting text that is a link isn't possible. */
+  .page :global(.linkLayer) {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  .page :global(.pdf-link) {
+    position: absolute;
+    pointer-events: auto;
+    border-radius: 2px;
+    cursor: pointer;
+  }
+  .page :global(.pdf-link:hover) {
+    background: var(--accent-tint);
   }
   .state {
     position: absolute;
