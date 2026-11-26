@@ -382,7 +382,14 @@
       layers.delete(n);
       queueOverlay(n);
     } catch (e) {
-      if ((e as { name?: string })?.name !== "RenderingCancelledException") rendered.delete(n);
+      if ((e as { name?: string })?.name === "RenderingCancelledException") return;
+      rendered.delete(n);
+      // Say so on the page rather than leaving it blank.
+      console.error(`PDF page ${n} failed to render (pdf.js ${pdfModule?.pdfjsBuild} build):`, e);
+      const note = document.createElement("div");
+      note.className = "page-error";
+      note.textContent = `This page couldn’t be drawn: ${message(e)}`;
+      holder.replaceChildren(note);
     }
   }
 
@@ -792,6 +799,16 @@
   }
   .page :global(canvas) {
     display: block;
+  }
+  .page :global(.page-error) {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+    color: #8a8a8e;
+    font-size: 13px;
+    text-align: center;
   }
   /* Links sit above the text layer; selecting text that is a link isn't possible. */
   .page :global(.linkLayer) {

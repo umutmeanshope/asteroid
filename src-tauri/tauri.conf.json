@@ -46,7 +46,7 @@
     "longDescription": "Asteroid is a light, fast Markdown notes app: plain .md files in a folder, wikilinks, backlinks, live preview, a PDF reader, and sync through Google Drive or GitHub.",
     "licenseFile": "../LICENSE",
     "macOS": {
-      "minimumSystemVersion": "11.0",
+      "minimumSystemVersion": "12.0",
       "signingIdentity": "-"
     },
     "linux": {
