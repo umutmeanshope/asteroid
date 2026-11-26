@@ -33,7 +33,10 @@
   // pdf.js is large; load it only when a PDF is opened.
   let pdfModule: typeof import("../lib/pdf") | undefined;
 
-  const rendered = new Map<number, { scale: number; task?: RenderTask }>();
+  /** Pages drawn (or being drawn) at a scale: `drawn` once the canvas is in
+   *  place, `overlay` once their text and link layers are built. */
+  type Rendered = { scale: number; task?: RenderTask; drawn?: boolean; overlay?: boolean };
+  const rendered = new Map<number, Rendered>();
 
   // ---------- table of contents ----------
   /** null while loading; [] when the PDF has none. */
@@ -320,7 +323,19 @@
     }
   }
   let observer: IntersectionObserver | undefined;
+  let keeper: IntersectionObserver | undefined;
   const visible = new Set<number>();
+
+  // ---------- scrolling ----------
+  // Smooth scrolling needs the main thread free while the view moves. So the
+  // pages are drawn as they come near, but their text and link layers (many
+  // positioned elements each) are built once scrolling pauses, and pages far
+  // away are let go so their canvases don't pile up.
+  let scrolling = false;
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
+  let scrollFrame = 0;
+  const overlayQueue = new Set<number>();
+  let overlayBusy = false;
 
   function fitScale() {
     if (!scroller || !sizes.length) return 1;
@@ -333,11 +348,16 @@
     const holder = scroller.querySelector<HTMLDivElement>(`[data-page="${n}"]`);
     if (!holder) return;
     const done = rendered.get(n);
-    if (done && done.scale === scale) return;
+    if (done && done.scale === scale) {
+      // Drawn earlier but its layers were skipped (it went out of view before
+      // scrolling stopped, as in a long flick): build them now.
+      if (done.drawn && !done.overlay) queueOverlay(n);
+      return;
+    }
     done?.task?.cancel();
 
     const target = scale;
-    const entry: { scale: number; task?: RenderTask } = { scale: target };
+    const entry: Rendered = { scale: target };
     rendered.set(n, entry);
     try {
       const page = await doc.getPage(n);
@@ -357,32 +377,81 @@
       await task.promise;
       if (rendered.get(n) !== entry) return;
 
-      const textLayer = document.createElement("div");
-      textLayer.className = "textLayer";
-      const linkLayer = document.createElement("div");
-      linkLayer.className = "linkLayer";
-      holder.replaceChildren(canvas, textLayer, linkLayer);
-      holder.style.setProperty("--scale-factor", String(target));
-      holder.style.setProperty("--total-scale-factor", String(target));
-      holder.style.setProperty("--user-unit", "1");
-      const layer = new pdfModule!.pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: textLayer, viewport });
-      await Promise.all([
-        layer.render(),
-        renderLinks(page, viewport, linkLayer, { open: followLink, hover: hoverLink, leave: () => hidePreview() }).catch(() => {}),
-      ]);
-      if (rendered.get(n) !== entry) return;
-      layers.set(n, { divs: layer.textDivs, strs: layer.textContentItemsStr });
-      if (matches.some((m) => m.page === n)) {
-        await pageText(n);
-        paintPage(n);
-        if (pendingReveal >= 0 && matches[pendingReveal]?.page === n) {
-          pendingReveal = -1;
-          scrollToSelected();
-        }
-      }
+      holder.replaceChildren(canvas);
+      entry.drawn = true;
+      layers.delete(n);
+      queueOverlay(n);
     } catch (e) {
       if ((e as { name?: string })?.name !== "RenderingCancelledException") rendered.delete(n);
     }
+  }
+
+  function queueOverlay(n: number) {
+    overlayQueue.add(n);
+    if (!scrolling) void buildOverlays();
+  }
+
+  /** Builds queued text and link layers, one page at a time, nearest first,
+   *  stopping as soon as scrolling starts again. */
+  async function buildOverlays() {
+    if (overlayBusy) return;
+    overlayBusy = true;
+    try {
+      while (overlayQueue.size && !scrolling) {
+        const n = [...overlayQueue].sort((a, b) => Math.abs(a - current) - Math.abs(b - current))[0];
+        overlayQueue.delete(n);
+        await buildOverlay(n);
+        await new Promise((r) => setTimeout(r)); // let a frame through
+      }
+    } finally {
+      overlayBusy = false;
+    }
+  }
+
+  async function buildOverlay(n: number) {
+    const entry = rendered.get(n);
+    const holder = scroller?.querySelector<HTMLDivElement>(`[data-page="${n}"]`);
+    // Pages out of view wait; renderPage queues them again when they're back.
+    if (!doc || !entry || entry.overlay || !entry.drawn || !holder || !visible.has(n)) return;
+    entry.overlay = true;
+    const target = entry.scale;
+    const page = await doc.getPage(n);
+    const viewport = page.getViewport({ scale: target });
+    const textLayer = document.createElement("div");
+    textLayer.className = "textLayer";
+    const linkLayer = document.createElement("div");
+    linkLayer.className = "linkLayer";
+    holder.style.setProperty("--scale-factor", String(target));
+    holder.style.setProperty("--total-scale-factor", String(target));
+    holder.style.setProperty("--user-unit", "1");
+    const layer = new pdfModule!.pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: textLayer, viewport });
+    // Built off-document, then added in one go.
+    await Promise.all([
+      layer.render(),
+      renderLinks(page, viewport, linkLayer, { open: followLink, hover: hoverLink, leave: () => hidePreview() }).catch(() => {}),
+    ]);
+    if (rendered.get(n) !== entry) return;
+    holder.append(textLayer, linkLayer);
+    layers.set(n, { divs: layer.textDivs, strs: layer.textContentItemsStr });
+    if (matches.some((m) => m.page === n)) {
+      await pageText(n);
+      paintPage(n);
+      if (pendingReveal >= 0 && matches[pendingReveal]?.page === n) {
+        pendingReveal = -1;
+        scrollToSelected();
+      }
+    }
+  }
+
+  /** Lets go of a page that's far out of view. */
+  function release(n: number) {
+    const entry = rendered.get(n);
+    if (!entry) return;
+    entry.task?.cancel();
+    rendered.delete(n);
+    layers.delete(n);
+    overlayQueue.delete(n);
+    scroller?.querySelector<HTMLDivElement>(`[data-page="${n}"]`)?.replaceChildren();
   }
 
   function relayout() {
@@ -402,8 +471,24 @@
   }
 
   function onScroll() {
-    if (!scroller) return;
     if (preview) hidePreview(true);
+    scrolling = true;
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => {
+      scrolling = false;
+      void buildOverlays();
+    }, 150);
+    // The page counter and outline follow once per frame, not per event.
+    if (!scrollFrame) {
+      scrollFrame = requestAnimationFrame(() => {
+        scrollFrame = 0;
+        trackPage();
+      });
+    }
+  }
+
+  function trackPage() {
+    if (!scroller) return;
     const mid = scroller.scrollTop + scroller.clientHeight / 3;
     let y = 16;
     for (let i = 0; i < sizes.length; i++) {
@@ -423,6 +508,11 @@
     target?.scrollIntoView({ block: "start" });
   }
 
+  // Ctrl/⌘+wheel zooms the PDF. Touchpad pinches arrive as Ctrl+wheel too,
+  // with no key held, and would zoom the whole window if not cancelled here,
+  // so this listener stays on. It returns at once for plain scrolling, and the
+  // heavy work is kept off the main thread while scrolling, so scrolling
+  // rarely waits on it.
   function onWheel(e: WheelEvent) {
     if (!e.ctrlKey && !e.metaKey) return;
     e.preventDefault();
@@ -468,7 +558,19 @@
           },
           { root: scroller, rootMargin: "800px 0px" },
         );
-        requestAnimationFrame(() => scroller?.querySelectorAll("[data-page]").forEach((el) => observer!.observe(el)));
+        // Pages beyond a few screens are released; coming back redraws them.
+        keeper = new IntersectionObserver(
+          (entries) => {
+            for (const entry of entries) if (!entry.isIntersecting) release(Number((entry.target as HTMLElement).dataset.page));
+          },
+          { root: scroller, rootMargin: "3000px 0px" },
+        );
+        requestAnimationFrame(() =>
+          scroller?.querySelectorAll("[data-page]").forEach((el) => {
+            observer!.observe(el);
+            keeper!.observe(el);
+          }),
+        );
 
         resize = new ResizeObserver(() => {
           if (fit) setScale(fitScale(), true);
@@ -483,7 +585,10 @@
       cancelled = true;
       clearTimeout(showTimer);
       clearTimeout(hideTimer);
+      clearTimeout(settleTimer);
+      cancelAnimationFrame(scrollFrame);
       observer?.disconnect();
+      keeper?.disconnect();
       resize?.disconnect();
       for (const r of rendered.values()) r.task?.cancel();
       void doc?.loadingTask.destroy();
@@ -675,13 +780,15 @@
     gap: 16px;
     padding: 16px 16px 90px;
   }
+  /* Kept cheap to repaint while scrolling: small shadows, no clipping, and
+     pages out of view skip layout and painting. */
   .page {
     position: relative;
     flex: none;
     background: #fff;
-    border-radius: 4px;
-    box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 2px 8px rgba(0, 0, 0, 0.1), 0 12px 32px rgba(0, 0, 0, 0.08);
-    overflow: hidden;
+    border-radius: 3px;
+    box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 1px 4px rgba(0, 0, 0, 0.1);
+    content-visibility: auto;
   }
   .page :global(canvas) {
     display: block;
