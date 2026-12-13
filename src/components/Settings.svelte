@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getVersion } from "@tauri-apps/api/app";
   import { api, message } from "../lib/api";
   import { app } from "../lib/state.svelte";
   import type { Accent, DriveFolder, DriveStatus, GithubRepo, GithubStatus } from "../lib/types";
@@ -428,7 +429,7 @@
         <div class="about">
           <img src="/icon.svg" alt="" width="96" height="96" />
           <h2>Asteroid</h2>
-          <p>Version 0.1.0</p>
+          <p>{#await getVersion() then version}Version {version}{/await}</p>
           <p class="muted">A light, fast home for your Markdown notes.<br />Built with Rust and Tauri.</p>
         </div>
       {/if}
