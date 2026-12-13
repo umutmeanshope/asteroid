@@ -28,3 +28,10 @@ notify = "8"
 walkdir = "2"
 tauri-plugin-clipboard-manager = "2"
 gethostname = "1"
+
+# High-resolution wheel scrolling, see src/wheel.rs. Same versions Tauri and
+# the clipboard plugin already pull in.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+gdkwayland-sys = "0.18"
+wayland-client = { version = "0.31", features = ["system"] }

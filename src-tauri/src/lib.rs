@@ -2,12 +2,16 @@
 //! web UI through commands and events. Kept thin so the same core can back
 //! the mobile apps.
 
+#[cfg(target_os = "linux")]
+use gtk::prelude::Cast;
 use tauri::Manager;
 
 mod commands;
 mod config;
 mod state;
 mod watcher;
+#[cfg(target_os = "linux")]
+mod wheel;
 
 use state::AppState;
 
@@ -24,6 +28,10 @@ pub fn run() {
                 && let Some(window) = app.get_webview_window("main")
             {
                 let _ = window.set_title("Asteroid Dev");
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main") {
+                window.with_webview(|webview| wheel::install(webview.inner().upcast()))?;
             }
             Ok(())
         })
