@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
-  import { tick } from "svelte";
+  import { flushSync, onMount, tick } from "svelte";
   import { api, message } from "../lib/api";
   import type { PDFDocumentProxy, RenderTask } from "../lib/pdf";
   import { openUrl } from "@tauri-apps/plugin-opener";
@@ -344,7 +343,7 @@
   }
 
   async function renderPage(n: number) {
-    if (!doc || !scroller) return;
+    if (!doc || !scroller || zooming) return; // drawn once zooming stops
     const holder = scroller.querySelector<HTMLDivElement>(`[data-page="${n}"]`);
     if (!holder) return;
     const done = rendered.get(n);
@@ -355,6 +354,10 @@
       return;
     }
     done?.task?.cancel();
+    // The old drawing stays, stretched, until the new one is in; the layers
+    // don't stretch.
+    holder.querySelectorAll(".textLayer, .linkLayer").forEach((el) => el.remove());
+    layers.delete(n);
 
     const target = scale;
     const entry: Rendered = { scale: target };
@@ -366,8 +369,6 @@
       const canvas = document.createElement("canvas");
       canvas.width = Math.floor(viewport.width * ratio);
       canvas.height = Math.floor(viewport.height * ratio);
-      canvas.style.width = `${viewport.width}px`;
-      canvas.style.height = `${viewport.height}px`;
       const task = page.render({
         canvas,
         viewport,
@@ -379,7 +380,6 @@
 
       holder.replaceChildren(canvas);
       entry.drawn = true;
-      layers.delete(n);
       queueOverlay(n);
     } catch (e) {
       if ((e as { name?: string })?.name === "RenderingCancelledException") return;
@@ -419,7 +419,7 @@
     const entry = rendered.get(n);
     const holder = scroller?.querySelector<HTMLDivElement>(`[data-page="${n}"]`);
     // Pages out of view wait; renderPage queues them again when they're back.
-    if (!doc || !entry || entry.overlay || !entry.drawn || !holder || !visible.has(n)) return;
+    if (!doc || zooming || !entry || entry.overlay || !entry.drawn || !holder || !visible.has(n)) return;
     entry.overlay = true;
     const target = entry.scale;
     const page = await doc.getPage(n);
@@ -465,16 +465,69 @@
     for (const n of visible) void renderPage(n);
   }
 
-  function setScale(next: number, keepFit = false) {
-    const clamped = Math.max(0.25, Math.min(5, next));
-    if (!scroller) return;
-    const anchor = scroller.scrollTop / Math.max(1, scroller.scrollHeight);
-    scale = clamped;
-    fit = keepFit;
-    requestAnimationFrame(() => {
-      if (scroller) scroller.scrollTop = anchor * scroller.scrollHeight;
+  // ---------- zooming ----------
+  // While zooming, pages are only stretched, keeping the point under the
+  // pointer still; they are redrawn sharp once it stops.
+  let zooming = $state(false);
+  let zoomTimer: ReturnType<typeof setTimeout> | undefined;
+  let zoomFrame = 0;
+  let zoomTime = 0;
+  let zoomTarget = 1;
+  let pointer = { x: 0, y: 0 };
+  /** The spot held still: a fraction of a page, and where it is on screen.
+   *  Kept for the whole zoom, so rounding doesn't add up to a drift. */
+  let anchor: { page: Element; fx: number; fy: number; x: number; y: number } | undefined;
+  let ctrlDown = false;
+
+  const clampScale = (s: number) => Math.max(0.25, Math.min(5, s));
+
+  function anchorAt(x: number, y: number) {
+    if (anchor?.x === x && anchor.y === y) return anchor;
+    const page =
+      document.elementFromPoint(x, y)?.closest(".page") ?? scroller?.querySelector(`[data-page="${current}"]`);
+    if (!page) return undefined;
+    const box = page.getBoundingClientRect();
+    return { page, fx: (x - box.left) / box.width, fy: (y - box.top) / box.height, x, y };
+  }
+
+  function applyScale(next: number, x: number, y: number) {
+    if (!scroller || next === scale) return;
+    if (preview) hidePreview(true);
+    anchor = anchorAt(x, y);
+    zooming = true;
+    scale = next;
+    flushSync();
+    if (anchor) {
+      const box = anchor.page.getBoundingClientRect();
+      scroller.scrollLeft += box.left + anchor.fx * box.width - x;
+      scroller.scrollTop += box.top + anchor.fy * box.height - y;
+    }
+    clearTimeout(zoomTimer);
+    zoomTimer = setTimeout(() => {
+      zooming = false;
+      anchor = undefined;
       relayout();
-    });
+    }, 150);
+  }
+
+  /** Goes straight to a scale, around the middle of the view. */
+  function setScale(next: number, keepFit = false) {
+    if (!scroller) return;
+    cancelAnimationFrame(zoomFrame);
+    zoomFrame = 0;
+    fit = keepFit;
+    const box = scroller.getBoundingClientRect();
+    applyScale(clampScale(next), box.left + scroller.clientWidth / 2, box.top + scroller.clientHeight / 2);
+  }
+
+  /** Eases towards the scale asked for so far, so coarse wheel notches glide. */
+  function zoomStep(now: number) {
+    const left = zoomTarget / scale;
+    const done = Math.abs(Math.log(left)) < 0.002;
+    const part = 1 - Math.exp(-Math.min(32, Math.max(0, now - zoomTime)) / 40);
+    zoomTime = now;
+    applyScale(done ? zoomTarget : scale * left ** part, pointer.x, pointer.y);
+    zoomFrame = done ? 0 : requestAnimationFrame(zoomStep);
   }
 
   function onScroll() {
@@ -521,9 +574,23 @@
   // heavy work is kept off the main thread while scrolling, so scrolling
   // rarely waits on it.
   function onWheel(e: WheelEvent) {
-    if (!e.ctrlKey && !e.metaKey) return;
+    if (!e.ctrlKey && !e.metaKey) {
+      anchor = undefined;
+      return;
+    }
     e.preventDefault();
-    setScale(scale * (e.deltaY < 0 ? 1.1 : 1 / 1.1));
+    // With the key held this is scrolling: about 10% per wheel notch (100 to
+    // 130px), less for smaller steps. Without it, a pinch, whose deltas are
+    // hundredths of a zoom; capped at 10% an event.
+    const by = e.metaKey || ctrlDown ? -e.deltaY * 0.0008 : Math.max(-10, Math.min(10, -e.deltaY)) / 100;
+    if (!by) return;
+    zoomTarget = clampScale((zoomFrame ? zoomTarget : scale) * Math.exp(by));
+    pointer = { x: e.clientX, y: e.clientY };
+    fit = false;
+    if (!zoomFrame) {
+      zoomTime = performance.now();
+      zoomFrame = requestAnimationFrame(zoomStep);
+    }
   }
 
   onMount(() => {
@@ -593,7 +660,9 @@
       clearTimeout(showTimer);
       clearTimeout(hideTimer);
       clearTimeout(settleTimer);
+      clearTimeout(zoomTimer);
       cancelAnimationFrame(scrollFrame);
+      cancelAnimationFrame(zoomFrame);
       observer?.disconnect();
       keeper?.disconnect();
       resize?.disconnect();
@@ -603,7 +672,12 @@
   });
 </script>
 
-<svelte:window onkeydown={onKeydown} />
+<svelte:window
+  onkeydown={onKeydown}
+  onkeydowncapture={(e) => e.key === "Control" && (ctrlDown = true)}
+  onkeyupcapture={(e) => e.key === "Control" && (ctrlDown = false)}
+  onblur={() => (ctrlDown = false)}
+/>
 
 <div class="pdf" class:with-outline={app.pdfOutlineOpen && !!doc} bind:this={root}>
   {#if error}
@@ -612,7 +686,7 @@
     <div class="state"><span class="spinner"></span></div>
   {/if}
 
-  <div class="scroller" bind:this={scroller} onscroll={onScroll} onwheel={onWheel}>
+  <div class="scroller" class:zooming bind:this={scroller} onscroll={onScroll} onwheel={onWheel}>
     {#each sizes as size, i}
       <div
         class="page"
@@ -783,7 +857,7 @@
     overflow: auto;
     display: flex;
     flex-direction: column;
-    align-items: center;
+    align-items: flex-start;
     gap: 16px;
     padding: 16px 16px 90px;
   }
@@ -792,6 +866,7 @@
   .page {
     position: relative;
     flex: none;
+    margin: 0 auto; /* centred, yet scrollable to both edges when wider than the view */
     background: #fff;
     border-radius: 3px;
     box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 1px 4px rgba(0, 0, 0, 0.1);
@@ -799,6 +874,12 @@
   }
   .page :global(canvas) {
     display: block;
+    width: 100%;
+    height: 100%;
+  }
+  .zooming :global(.textLayer),
+  .zooming :global(.linkLayer) {
+    display: none; /* out of layout too: they hold thousands of elements */
   }
   .page :global(.page-error) {
     position: absolute;
