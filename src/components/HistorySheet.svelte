@@ -59,27 +59,30 @@
     if (!target || !commit) return;
     let stale = false;
     detailLoading = true;
+    // A slower answer for an earlier selection must not replace this one.
+    const show = (d: typeof diff, p: typeof preview) => {
+      if (stale) return;
+      diff = d;
+      preview = p;
+    };
     void (async () => {
       try {
         if (mode === "preview") {
           diff = null;
-          if (!isText(target)) preview = {};
+          if (!isText(target)) show(null, {});
           else {
             const text = commit === "now" ? await api.readNote(target) : await api.gitVersionText(target, commit);
-            preview = isMarkdown(target) ? { html: await api.renderNote(target, text) } : { text };
+            show(null, isMarkdown(target) ? { html: await api.renderNote(target, text) } : { text });
           }
         } else {
           preview = null;
           // "now" + changes: what changed on this device since the last sync.
           const base = commit === "now" ? "HEAD" : commit;
           const against = mode === "compare" || commit === "now" ? "working" : "previous";
-          diff = await api.gitVersionDiff(target, base, against);
+          show(await api.gitVersionDiff(target, base, against), null);
         }
       } catch (e) {
-        if (!stale) {
-          diff = null;
-          preview = { text: message(e) };
-        }
+        show(null, { text: message(e) });
       } finally {
         if (!stale) detailLoading = false;
       }
