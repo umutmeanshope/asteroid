@@ -2,19 +2,32 @@
 //! wikilinks, markdown links, tags and headings. Code blocks and inline code
 //! are skipped so that `[[x]]` inside code is not treated as a link.
 
+use std::ops::Range;
+
 use serde::Serialize;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Link {
     /// Link target without heading or alias, e.g. `Folder/Note`.
     pub target: String,
-    /// Optional `#heading` part.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub heading: Option<String>,
-    /// Whether this is an embed (`![[...]]`).
-    pub embed: bool,
     /// Zero-based line number where the link appears.
     pub line: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Style {
+    Wiki,
+    /// `[label](dest)`; `angle` for `<dest>`, `absolute` for `/dest`.
+    Markdown { angle: bool, absolute: bool },
+}
+
+/// One link in a note, with the byte range of its target in the text.
+#[derive(Debug, Clone)]
+pub(crate) struct LinkSpan {
+    /// The target as written (percent-decoded for markdown links).
+    pub target: String,
+    pub range: Range<usize>,
+    pub style: Style,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -76,8 +89,10 @@ pub fn parse(text: &str) -> Parsed {
         if let Some(heading) = parse_heading(trimmed, line_no) {
             parsed.headings.push(heading);
         }
-        let visible = strip_inline_code(line);
-        extract_links(&visible, line_no, &mut parsed.links);
+        let visible = mask_inline_code(line);
+        let mut spans = Vec::new();
+        scan_line(line, &visible, 0, &mut spans);
+        parsed.links.extend(spans.into_iter().map(|span| Link { target: span.target, line: line_no }));
         extract_tags(&visible, &mut parsed.tags);
     }
 
@@ -104,7 +119,7 @@ fn normalize_tag(tag: &str) -> String {
     tag.trim().trim_start_matches('#').to_string()
 }
 
-fn fence_marker(line: &str) -> Option<(char, usize)> {
+pub(crate) fn fence_marker(line: &str) -> Option<(char, usize)> {
     let ch = line.chars().next()?;
     if ch != '`' && ch != '~' {
         return None;
@@ -126,96 +141,84 @@ fn parse_heading(line: &str, line_no: usize) -> Option<Heading> {
     (!text.is_empty()).then_some(Heading { level: level as u8, text, line: line_no })
 }
 
-/// Replaces inline code spans with spaces so positions stay stable.
-fn strip_inline_code(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '`' {
-            out.push(c);
+/// Blanks out inline code spans byte for byte, so offsets into the result
+/// are offsets into `line`.
+pub(crate) fn mask_inline_code(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let mut out = bytes.to_vec();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'`' {
+            i += 1;
             continue;
         }
-        let mut ticks = 1;
-        while chars.peek() == Some(&'`') {
-            chars.next();
-            ticks += 1;
-        }
-        // Find the matching run of backticks; if none, keep the text as-is.
-        let rest: String = chars.clone().collect();
+        let ticks = bytes[i..].iter().take_while(|&&b| b == b'`').count();
         let closing = "`".repeat(ticks);
-        match rest.find(&closing) {
+        match line[i + ticks..].find(&closing) {
             Some(end) => {
-                let span = rest[..end].chars().count();
-                out.push_str(&" ".repeat(ticks * 2 + span));
-                for _ in 0..span + ticks {
-                    chars.next();
-                }
+                let stop = i + ticks + end + ticks;
+                out[i..stop].fill(b' ');
+                i = stop;
             }
-            None => out.push_str(&closing),
+            None => i += ticks,
         }
     }
-    out
+    String::from_utf8(out).expect("only whole code spans are blanked")
 }
 
-fn extract_links(line: &str, line_no: usize, out: &mut Vec<Link>) {
-    let bytes = line.as_bytes();
+/// Finds the links in one line. `masked` is the line without its inline code,
+/// `base` the line's offset in the text.
+pub(crate) fn scan_line(line: &str, masked: &str, base: usize, out: &mut Vec<LinkSpan>) {
+    let bytes = masked.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i..].starts_with(b"[[") {
-            let embed = i > 0 && bytes[i - 1] == b'!';
-            if let Some(end) = line[i + 2..].find("]]") {
-                let inner = &line[i + 2..i + 2 + end];
-                if let Some(link) = wikilink(inner, embed, line_no) {
-                    out.push(link);
+            if let Some(end) = masked[i + 2..].find("]]") {
+                let inner_start = i + 2;
+                let inner = &line[inner_start..inner_start + end];
+                let target_len = inner.find(['|', '#']).unwrap_or(inner.len());
+                let raw = &inner[..target_len];
+                let lead = raw.len() - raw.trim_start().len();
+                let target = raw.trim();
+                if !target.is_empty() {
+                    let from = base + inner_start + lead;
+                    out.push(LinkSpan { target: target.to_string(), range: from..from + target.len(), style: Style::Wiki });
                 }
-                i += end + 4;
+                i = inner_start + end + 2;
                 continue;
             }
         } else if bytes[i] == b'['
-            && let Some(link) = markdown_link(&line[i..], line_no) {
-                let embed = i > 0 && bytes[i - 1] == b'!';
-                out.push(Link { embed, ..link.0 });
-                i += link.1;
+            && let Some(close) = masked[i..].find("](")
+            && !masked[i + 1..i + close].contains('[')
+        {
+            let dest_start = i + close + 2;
+            if let Some(len) = masked[dest_start..].find(')') {
+                let raw = &line[dest_start..dest_start + len];
+                let lead = raw.len() - raw.trim_start().len();
+                let trimmed = without_title(raw.trim());
+                let angle = trimmed.starts_with('<') && trimmed.ends_with('>');
+                let dest = if angle { &trimmed[1..trimmed.len() - 1] } else { trimmed };
+                let path_len = dest.find('#').unwrap_or(dest.len());
+                let path = &dest[..path_len];
+                let external = dest.contains("://") || dest.starts_with("mailto:") || dest.starts_with("tel:");
+                if !path.is_empty() && !external {
+                    let from = base + dest_start + lead + usize::from(angle);
+                    out.push(LinkSpan {
+                        target: percent_decode(path),
+                        range: from..from + path.len(),
+                        style: Style::Markdown { angle, absolute: path.starts_with('/') },
+                    });
+                }
+                i = dest_start + len + 1;
                 continue;
             }
+        }
         i += 1;
     }
 }
 
-fn wikilink(inner: &str, embed: bool, line: usize) -> Option<Link> {
-    let target = inner.split('|').next()?.trim();
-    let (target, heading) = match target.split_once('#') {
-        Some((t, h)) => (t.trim(), Some(h.trim().to_string())),
-        None => (target, None),
-    };
-    if target.is_empty() && heading.is_none() {
-        return None;
-    }
-    Some(Link { target: target.to_string(), heading, embed, line })
-}
-
-/// Parses `[text](dest)` where dest is a relative path (not a URL).
-fn markdown_link(s: &str, line: usize) -> Option<(Link, usize)> {
-    let close = s.find("](")?;
-    if s[1..close].contains('[') {
-        return None;
-    }
-    let rest = &s[close + 2..];
-    let end = rest.find(')')?;
-    let dest = without_title(rest[..end].trim()).trim_start_matches('<').trim_end_matches('>');
-    if dest.is_empty() || dest.contains("://") || dest.starts_with('#') || dest.starts_with("mailto:") {
-        return None;
-    }
-    let dest = percent_decode(dest);
-    let (target, heading) = match dest.split_once('#') {
-        Some((t, h)) => (t.to_string(), Some(h.to_string())),
-        None => (dest, None),
-    };
-    Some((Link { target, heading, embed: false, line }, close + 3 + end))
-}
-
 /// The destination in `dest "title"`.
-pub(crate) fn without_title(dest: &str) -> &str {
+fn without_title(dest: &str) -> &str {
     let title = [" \"", " '"].iter().filter_map(|quote| dest.find(quote)).min();
     title.map_or(dest, |at| dest[..at].trim_end())
 }
@@ -277,16 +280,15 @@ mod tests {
     fn links_skip_code() {
         let text = "See [[Note A#Intro|alias]] and ![[pic.png]].\n```\n[[Not a link]]\n```\n`[[inline]]` [md](Folder/B%20C.md)\n";
         let p = parse(text);
-        let targets: Vec<_> = p.links.iter().map(|l| (l.target.as_str(), l.embed, l.line)).collect();
-        assert_eq!(targets, [("Note A", false, 0), ("pic.png", true, 0), ("Folder/B C.md", false, 4)]);
-        assert_eq!(p.links[0].heading.as_deref(), Some("Intro"));
+        let targets: Vec<_> = p.links.iter().map(|l| (l.target.as_str(), l.line)).collect();
+        assert_eq!(targets, [("Note A", 0), ("pic.png", 0), ("Folder/B C.md", 4)]);
     }
 
     #[test]
     fn markdown_links_may_have_titles() {
-        let p = parse("[a](A.md \"the 'A' (first)\") [b](<B c.md> 'b') [c](Sub/C%20d.md#Part \"c\") [d](It's.md)\n");
+        let p = parse("[a](A.md \"the 'A' (first)\") [b](<B c.md> 'b') [c](Sub/C%20d.md#Part \"c\") [d](It's.md) [e](C%23.md#Part)\n");
         let targets: Vec<_> = p.links.iter().map(|l| l.target.as_str()).collect();
-        assert_eq!(targets, ["A.md", "B c.md", "Sub/C d.md", "It's.md"]);
+        assert_eq!(targets, ["A.md", "B c.md", "Sub/C d.md", "It's.md", "C#.md"]);
     }
 
     #[test]

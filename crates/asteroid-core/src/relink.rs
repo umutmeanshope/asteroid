@@ -12,24 +12,8 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::index::Index;
-use crate::parse::{self, percent_decode};
+use crate::parse::{self, LinkSpan, Style, fence_marker, mask_inline_code, scan_line};
 use crate::vault::{self, EntryKind};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Style {
-    Wiki,
-    /// `[label](dest)`; `angle` for `<dest>`, `absolute` for `/dest`.
-    Markdown { angle: bool, absolute: bool },
-}
-
-/// One link in a note, with the byte range of its target in the text.
-#[derive(Debug, Clone)]
-struct LinkSpan {
-    /// The target as written (percent-decoded for markdown links).
-    target: String,
-    range: Range<usize>,
-    style: Style,
-}
 
 /// A note whose text changed because links in it were updated.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,89 +168,6 @@ fn link_spans(text: &str) -> Vec<LinkSpan> {
         scan_line(line, &mask_inline_code(line), start, &mut spans);
     }
     spans
-}
-
-fn scan_line(line: &str, masked: &str, base: usize, out: &mut Vec<LinkSpan>) {
-    let bytes = masked.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i..].starts_with(b"[[") {
-            if let Some(end) = masked[i + 2..].find("]]") {
-                let inner_start = i + 2;
-                let inner = &line[inner_start..inner_start + end];
-                let target_len = inner.find(['|', '#']).unwrap_or(inner.len());
-                let raw = &inner[..target_len];
-                let lead = raw.len() - raw.trim_start().len();
-                let target = raw.trim();
-                if !target.is_empty() {
-                    let from = base + inner_start + lead;
-                    out.push(LinkSpan { target: target.to_string(), range: from..from + target.len(), style: Style::Wiki });
-                }
-                i = inner_start + end + 2;
-                continue;
-            }
-        } else if bytes[i] == b'['
-            && let Some(close) = masked[i..].find("](")
-            && !masked[i + 1..i + close].contains('[')
-        {
-            let dest_start = i + close + 2;
-            if let Some(len) = masked[dest_start..].find(')') {
-                let raw = &line[dest_start..dest_start + len];
-                let lead = raw.len() - raw.trim_start().len();
-                let trimmed = parse::without_title(raw.trim());
-                let angle = trimmed.starts_with('<') && trimmed.ends_with('>');
-                let dest = if angle { &trimmed[1..trimmed.len() - 1] } else { trimmed };
-                let path_len = dest.find('#').unwrap_or(dest.len());
-                let path = &dest[..path_len];
-                let external = dest.contains("://") || dest.starts_with("mailto:") || dest.starts_with("tel:");
-                if !path.is_empty() && !external {
-                    let from = base + dest_start + lead + usize::from(angle);
-                    out.push(LinkSpan {
-                        target: percent_decode(path),
-                        range: from..from + path.len(),
-                        style: Style::Markdown { angle, absolute: path.starts_with('/') },
-                    });
-                }
-                i = dest_start + len + 1;
-                continue;
-            }
-        }
-        i += 1;
-    }
-}
-
-fn fence_marker(line: &str) -> Option<(char, usize)> {
-    let ch = line.chars().next()?;
-    if ch != '`' && ch != '~' {
-        return None;
-    }
-    let len = line.chars().take_while(|&c| c == ch).count();
-    (len >= 3).then_some((ch, len))
-}
-
-/// Blanks out inline code spans byte for byte, so offsets into the result
-/// are offsets into `line`.
-fn mask_inline_code(line: &str) -> String {
-    let bytes = line.as_bytes();
-    let mut out = bytes.to_vec();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] != b'`' {
-            i += 1;
-            continue;
-        }
-        let ticks = bytes[i..].iter().take_while(|&&b| b == b'`').count();
-        let closing = "`".repeat(ticks);
-        match line[i + ticks..].find(&closing) {
-            Some(end) => {
-                let stop = i + ticks + end + ticks;
-                out[i..stop].fill(b' ');
-                i = stop;
-            }
-            None => i += ticks,
-        }
-    }
-    String::from_utf8(out).expect("only whole code spans are blanked")
 }
 
 #[cfg(test)]
