@@ -38,6 +38,19 @@ pub const WARN_FILE_BYTES: u64 = 50 * 1024 * 1024;
 pub const MAX_FILE_BYTES: u64 = if cfg!(test) { 1000 } else { 100 * 1024 * 1024 };
 pub const RECOMMENDED_REPO_BYTES: u64 = 1024 * 1024 * 1024;
 
+/// How long the server may stay silent before a fetch or push gives up.
+const SERVER_TIMEOUT_MS: i32 = if cfg!(test) { 300 } else { 120_000 };
+
+/// Makes fetches and pushes fail instead of waiting forever when the network
+/// drops (libgit2's default). Call once, before any thread is started.
+pub fn set_network_timeouts() {
+    // SAFETY: sets two C globals; the caller runs this before spawning threads.
+    unsafe {
+        let _ = git2::opts::set_server_connect_timeout_in_milliseconds(30_000);
+        let _ = git2::opts::set_server_timeout_in_milliseconds(SERVER_TIMEOUT_MS);
+    }
+}
+
 /// HTTPS credentials. For GitHub, `username` is the account's login and
 /// `token` an OAuth access token used as the password.
 #[derive(Debug, Clone)]
@@ -980,6 +993,21 @@ mod tests {
         sync_dev(&s.b, &s.url, "phone");
         assert!(s.b.join("Note.md").exists());
         assert!(s.a.join("Paper.pdf").exists());
+    }
+
+    #[test]
+    fn gives_up_on_a_silent_server() {
+        set_network_timeouts();
+        // Accepts connections (in its backlog) but never answers.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/notes.git", server.local_addr().unwrap());
+        let dir = TempDir::new().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let target = GitTarget { url: &url, branch: "main", auth: None };
+            let _ = tx.send(sync(dir.path(), &target, &author("a"), "a").is_err());
+        });
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(20)), Ok(true));
     }
 
     #[test]
