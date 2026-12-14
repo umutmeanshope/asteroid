@@ -68,10 +68,13 @@
   }
 
   async function reloadFromDisk() {
+    await saving;
     if (dirty) return;
+    const before = text;
     try {
       const disk = await api.readNote(path);
-      if (disk === text) return;
+      // Typed while reading: the disk text is already out of date.
+      if (disk === text || text !== before) return;
       text = disk;
       lastSaved = disk;
       editor?.setDoc(disk);
