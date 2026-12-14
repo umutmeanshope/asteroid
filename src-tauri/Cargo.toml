@@ -19,7 +19,6 @@ asteroid-sync.workspace = true
 asteroid-git.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 tokio.workspace = true
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"

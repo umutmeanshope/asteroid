@@ -39,7 +39,6 @@ pub struct Heading {
 
 #[derive(Debug, Default, Clone)]
 pub struct Parsed {
-    pub frontmatter: Option<serde_json::Value>,
     pub links: Vec<Link>,
     pub tags: Vec<String>,
     pub headings: Vec<Heading>,
@@ -69,7 +68,6 @@ pub fn parse(text: &str) -> Parsed {
         && let Ok(value) = serde_yaml_ng::from_str::<serde_json::Value>(yaml) {
             parsed.tags.extend(string_list(value.get("tags")).map(|t| normalize_tag(&t)));
             parsed.aliases.extend(string_list(value.get("aliases")));
-            parsed.frontmatter = Some(value);
         }
 
     let mut fence: Option<(char, usize)> = None;

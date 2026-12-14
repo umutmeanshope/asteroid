@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 
-use crate::parse::{self, Heading, Link};
+use crate::parse::{self, Link};
 use crate::vault::{self, EntryKind, Vault};
 use crate::Result;
 
@@ -17,7 +17,6 @@ struct NoteEntry {
     aliases: Vec<String>,
     tags: Vec<String>,
     links: Vec<Link>,
-    headings: Vec<Heading>,
     text: String,
 }
 
@@ -142,7 +141,6 @@ impl Index {
                 aliases: parsed.aliases,
                 tags: parsed.tags,
                 links: parsed.links,
-                headings: parsed.headings,
                 text,
             },
         );
@@ -285,10 +283,6 @@ impl Index {
         }
         out.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()).then(a.line.cmp(&b.line)));
         out
-    }
-
-    pub fn headings(&self, rel: &str) -> Vec<Heading> {
-        self.notes.get(rel).map(|n| n.headings.clone()).unwrap_or_default()
     }
 
     /// All indexed files, notes first, for the quick switcher and autocomplete.
