@@ -3,7 +3,7 @@
 //! `.asteroid` dir.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use asteroid_core::Vault;
@@ -26,14 +26,14 @@ pub fn config_dir(app: &AppHandle) -> CmdResult<PathBuf> {
 /// Only the user may look inside: the sign-in tokens are in there. Covers
 /// files from earlier versions too. On Windows the app data folder already
 /// is private.
-fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     #[cfg(unix)]
     fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
     Ok(())
 }
 
-fn dev_dir(release: &std::path::Path) -> PathBuf {
+fn dev_dir(release: &Path) -> PathBuf {
     let name = release.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let dev = release.with_file_name(format!("{name}.dev"));
     if !dev.exists() && fs::create_dir_all(&dev).is_ok() {
@@ -104,7 +104,18 @@ const SYNC_LINK: &str = "sync.json";
 
 impl SyncLink {
     pub fn load(vault: &Vault) -> Option<Self> {
-        serde_json::from_slice(&fs::read(vault.meta_dir().join(SYNC_LINK)).ok()?).ok()
+        Self::read(vault.root())
+    }
+
+    fn read(root: &Path) -> Option<Self> {
+        serde_json::from_slice(&fs::read(root.join(META_DIR).join(SYNC_LINK)).ok()?).ok()
+    }
+
+    /// Whether the Drive folder `id` can be downloaded into `dest`: it's
+    /// empty, or holds an earlier, unfinished download of the same folder.
+    pub fn can_pull_into(dest: &Path, id: &str) -> bool {
+        let empty = dest.read_dir().map(|mut d| d.next().is_none()).unwrap_or(true);
+        empty || matches!(Self::read(dest), Some(Self::Drive { folder_id, .. }) if folder_id == id)
     }
 
     pub fn save(&self, vault: &Vault) -> CmdResult<()> {
@@ -135,6 +146,21 @@ mod tests {
         let mode = fs::metadata(&dir).unwrap().permissions().mode();
         fs::remove_dir(&dir).unwrap();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn an_unfinished_download_can_be_continued() {
+        let dir = std::env::temp_dir().join(format!("asteroid-pull-test-{}", std::process::id()));
+        assert!(SyncLink::can_pull_into(&dir, "abc"), "missing folder");
+        fs::create_dir_all(&dir).unwrap();
+        assert!(SyncLink::can_pull_into(&dir, "abc"), "empty folder");
+        fs::write(dir.join("Note.md"), "mine").unwrap();
+        let unrelated = SyncLink::can_pull_into(&dir, "abc");
+        let link = SyncLink::Drive { folder_id: "abc".into(), folder_name: "Notes".into() };
+        link.save(&Vault::open(&dir).unwrap()).unwrap();
+        let (same, other) = (SyncLink::can_pull_into(&dir, "abc"), SyncLink::can_pull_into(&dir, "xyz"));
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((unrelated, same, other), (false, true, false));
     }
 
     #[test]

@@ -191,9 +191,8 @@ class AppState {
   }
 
   async pullVault(folderId: string, folderName: string, destParent: string) {
-    if (await this.switchVault(folderName, () => api.pullVault(folderId, folderName, destParent), false)) {
-      this.sync.lastAt = Date.now();
-    }
+    // The sync after opening retries files that failed to download and reports them.
+    await this.switchVault(folderName, () => api.pullVault(folderId, folderName, destParent));
   }
 
   private async afterOpen(info: VaultInfo, syncNow = true) {

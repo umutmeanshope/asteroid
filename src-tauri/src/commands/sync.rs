@@ -172,8 +172,7 @@ pub async fn pull_vault(
 ) -> CmdResult<VaultInfo> {
     let _running = state.sync_lock.try_lock().map_err(|_| "A sync is already running.")?;
     let dest = std::path::Path::new(&dest_parent).join(folder_name.trim());
-    let not_empty = dest.read_dir().map(|mut d| d.next().is_some()).unwrap_or(false);
-    if not_empty {
+    if !SyncLink::can_pull_into(&dest, &folder_id) {
         return Err(format!("{} already exists and is not empty.", dest.display()));
     }
     std::fs::create_dir_all(&dest).map_err(err)?;
