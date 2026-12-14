@@ -289,12 +289,14 @@ async fn apply<R: Remote>(
             let entry = &remote_entries[path];
             let data = remote.download(entry).await?;
             let md5 = md5_hex(&data);
+            ensure_unchanged(vault, local, path)?;
             vault.write_bytes(path, &data)?;
             remember_local(vault, state, path, &md5);
             state.base.insert(path.clone(), md5);
             report.downloaded.push(path.clone());
         }
         Action::DeleteLocal(path) => {
+            ensure_unchanged(vault, local, path)?;
             vault.trash(path)?;
             state.base.remove(path);
             state.hashes.remove(path);
@@ -332,6 +334,16 @@ async fn apply<R: Remote>(
         }
     }
     Ok(())
+}
+
+/// Fails when the file was edited, created or deleted since this sync hashed
+/// the vault. The base stays as it was, so the next sync sees both changes.
+fn ensure_unchanged(vault: &Vault, local: &BTreeMap<String, String>, path: &str) -> Result<()> {
+    let now = if vault.exists(path) { Some(md5_hex(&vault.read_bytes(path)?)) } else { None };
+    if now.as_ref() == local.get(path) {
+        return Ok(());
+    }
+    Err(Error::Unsafe("edited during the sync; the next sync includes it".into()))
 }
 
 fn conflict_path(vault: &Vault, path: &str) -> Result<String> {
@@ -382,10 +394,15 @@ mod tests {
     #[derive(Default)]
     struct MemRemote {
         files: HashMap<String, Vec<u8>>,
+        /// A file to write right after listing, like an edit made mid-sync.
+        edit_during_sync: Option<(std::path::PathBuf, &'static str)>,
     }
 
     impl Remote for MemRemote {
         async fn list(&mut self) -> Result<Vec<RemoteEntry>> {
+            if let Some((path, text)) = self.edit_during_sync.take() {
+                fs::write(path, text).unwrap();
+            }
             Ok(self
                 .files
                 .iter()
@@ -444,6 +461,33 @@ mod tests {
             f
         };
         assert_eq!(files(&a), files(&b));
+    }
+
+    #[tokio::test]
+    async fn edits_made_during_a_sync_survive() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let (mut state, mut remote, opts) = (SyncState::default(), MemRemote::default(), SyncOptions::default());
+        vault.write_text("Note.md", "v1").unwrap();
+        sync(&vault, &mut remote, &mut state, opts).await.unwrap();
+
+        // Changed on the remote: the local edit isn't replaced, then both are kept.
+        remote.files.insert("Note.md".into(), b"from remote".to_vec());
+        remote.edit_during_sync = Some((dir.path().join("Note.md"), "typed"));
+        let r = sync(&vault, &mut remote, &mut state, opts).await.unwrap();
+        assert_eq!(r.errors.len(), 1);
+        assert_eq!(vault.read_text("Note.md").unwrap(), "typed");
+        let r = sync(&vault, &mut remote, &mut state, opts).await.unwrap();
+        assert_eq!(vault.read_text("Note.md").unwrap(), "from remote");
+        assert_eq!(vault.read_text(&r.conflicts[0]).unwrap(), "typed");
+
+        // Deleted on the remote: the edit wins and is uploaded again.
+        remote.files.remove("Note.md");
+        remote.edit_during_sync = Some((dir.path().join("Note.md"), "typed once more"));
+        sync(&vault, &mut remote, &mut state, opts).await.unwrap();
+        assert_eq!(vault.read_text("Note.md").unwrap(), "typed once more");
+        sync(&vault, &mut remote, &mut state, opts).await.unwrap();
+        assert_eq!(remote.files["Note.md"], b"typed once more");
     }
 
     #[tokio::test]
