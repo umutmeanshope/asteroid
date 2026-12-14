@@ -41,6 +41,16 @@ export interface Toast {
 }
 
 type Modal = null | "switcher" | "palette" | "settings" | "drive-pull" | "git-pull" | "history";
+/** Holds a note's text. Stays registered after its tab closes until the text is saved. */
+export interface NoteEditor {
+  path: string;
+  closed: boolean;
+  /** False if it couldn't save. */
+  save: () => Promise<boolean>;
+  /** Gives up the edits that aren't saved, and returns them. */
+  release: () => { text: string; base: string } | null;
+}
+
 type SidebarView = "files" | "search" | "tags";
 
 interface SyncStatus {
@@ -97,7 +107,7 @@ class AppState {
   /** Tab ids whose new note should focus its title for renaming. */
   focusTitle = new Set<string>();
   private fileListeners = new Set<(paths: string[]) => void>();
-  private flushers = new Set<() => Promise<boolean>>();
+  private editors = new Set<NoteEditor>();
   private syncTimer: ReturnType<typeof setInterval> | undefined;
   private media = window.matchMedia("(prefers-color-scheme: dark)");
 
@@ -213,6 +223,7 @@ class AppState {
     clearInterval(this.syncTimer);
     await api.closeVault();
     this.vault = null;
+    this.editors.clear();
     this.tabs = [];
     this.activeId = null;
     this.tree = [];
@@ -245,15 +256,20 @@ class AppState {
     return () => this.fileListeners.delete(listener);
   }
 
-  /** Editors register a flush (false: couldn't save) so pending edits are saved before closing. */
-  registerFlusher(flush: () => Promise<boolean>) {
-    this.flushers.add(flush);
-    return () => this.flushers.delete(flush);
+  /** Editors register so pending edits are saved before closing; returns an unregister function. */
+  registerEditor(editor: NoteEditor) {
+    this.editors.add(editor);
+    return () => this.editors.delete(editor);
+  }
+
+  /** The editor of a closed tab that still has edits for `path`. */
+  closedEditor(path: string) {
+    return [...this.editors].find((e) => e.closed && e.path === path);
   }
 
   /** Saves all pending edits; false if any couldn't be saved. */
   async flushAll(): Promise<boolean> {
-    return (await Promise.all([...this.flushers].map((f) => f()))).every(Boolean);
+    return (await Promise.all([...this.editors].map((e) => e.save()))).every(Boolean);
   }
 
   /** Saves all pending edits; if that fails, asks whether to lose them. */
@@ -533,7 +549,8 @@ class AppState {
   async rename(path: string, newName: string) {
     const name = newName.trim();
     if (!name) return path;
-    await this.flushAll();
+    // Unsaved edits would stay behind under the old name.
+    if (!(await this.flushAll())) return path;
     try {
       const { path: to, updatedLinks } = await api.rename(path, name, this.settings.updateLinks);
       if (to !== path) this.repath(path, to);
@@ -555,7 +572,7 @@ class AppState {
 
   async move(path: string, newParent: string) {
     if (parentOf(path) === newParent) return;
-    await this.flushAll();
+    if (!(await this.flushAll())) return;
     try {
       const { path: to, updatedLinks } = await api.move(path, newParent, this.settings.updateLinks);
       this.repath(path, to);
@@ -579,6 +596,8 @@ class AppState {
     }
     try {
       await api.delete(path);
+      // A later save would bring the note back.
+      for (const e of this.editors) if (e.path === path || e.path.startsWith(`${path}/`)) e.release();
       for (const tab of [...this.tabs]) {
         if (tab.path === path || tab.path.startsWith(`${path}/`)) this.closeTab(tab.id);
       }

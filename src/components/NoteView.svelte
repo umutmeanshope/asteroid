@@ -2,7 +2,7 @@
   import { onMount, tick, untrack } from "svelte";
   import { api, message } from "../lib/api";
   import { createEditor, type EditorHandle } from "../lib/editor/setup";
-  import { app } from "../lib/state.svelte";
+  import { app, type NoteEditor } from "../lib/state.svelte";
   import type { Tab } from "../lib/types";
   import { copyText } from "../lib/clipboard";
   import { renderMathIn } from "../lib/math";
@@ -35,8 +35,25 @@
   /** Saves run one after another, so each compares with the one before it. Resolves to false on failure. */
   function save() {
     clearTimeout(saveTimer);
-    return (saving = saving.then(write));
+    return (saving = saving.then(write).then((ok) => {
+      if (ok && self.closed) unregister();
+      return ok;
+    }));
   }
+
+  const self: NoteEditor = {
+    path,
+    closed: false,
+    save,
+    release() {
+      clearTimeout(saveTimer);
+      unregister();
+      const edits = dirty ? { text, base: lastSaved } : null;
+      dirty = false;
+      return edits;
+    },
+  };
+  const unregister = app.registerEditor(self);
 
   async function write(): Promise<boolean> {
     if (!dirty) return true;
@@ -55,7 +72,7 @@
       return true;
     } catch (e) {
       dirty = true;
-      app.toast(`Could not save ${stem(path)}: ${message(e)}`, "error");
+      app.toast(`Could not save ${stem(path)}: ${message(e)}. Your edits are kept while Asteroid is open`, "error");
       return false;
     }
   }
@@ -107,21 +124,29 @@
   }
 
   onMount(() => {
-    let disposed = false;
-    const unregister = app.registerFlusher(save);
     const unsubscribe = app.onFilesChanged((paths) => {
       if (paths.includes(path)) void reloadFromDisk();
     });
 
     (async () => {
       try {
-        text = await api.readNote(path);
-        lastSaved = text;
+        const previous = app.closedEditor(path);
+        await previous?.save();
+        if (self.closed) return;
+        const edits = previous?.release();
+        if (edits) {
+          text = edits.text;
+          lastSaved = edits.base;
+          dirty = true;
+        } else {
+          text = await api.readNote(path);
+          lastSaved = text;
+        }
       } catch (e) {
         error = message(e);
         return;
       }
-      if (disposed) return;
+      if (self.closed) return;
       loaded = true;
       await tick();
       editor = createEditor(editorEl!, {
@@ -147,11 +172,10 @@
     })();
 
     return () => {
-      disposed = true;
+      self.closed = true;
       // closeVault has saved already; by now another vault may be opening.
       if (app.vault) void save();
-      else clearTimeout(saveTimer);
-      unregister();
+      else self.release();
       unsubscribe();
       clearTimeout(liveTimer);
       editor?.destroy();
