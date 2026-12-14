@@ -267,15 +267,16 @@ impl Drive {
                 refreshed = true;
                 continue;
             }
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
             let retryable = status == StatusCode::TOO_MANY_REQUESTS
                 || status.is_server_error()
-                || status == StatusCode::FORBIDDEN && is_rate_limited(&resp);
+                || status == StatusCode::FORBIDDEN && is_rate_limited(&body);
             if retryable && attempt < 4 {
                 tokio::time::sleep(delay).await;
                 delay *= 2;
                 continue;
             }
-            return Err(api_error(resp).await);
+            return Err(api_error(status, &body));
         }
         unreachable!("the final attempt always returns")
     }
@@ -348,17 +349,14 @@ impl Drive {
     }
 }
 
-fn is_rate_limited(resp: &Response) -> bool {
-    // Drive reports per-user rate limits as 403 with this reason; the body is
-    // not available without consuming the response, so use the header hint.
-    resp.headers().get("x-ratelimit-reason").is_some()
+/// Drive reports some rate limits as 403, with the reason in the body.
+fn is_rate_limited(body: &serde_json::Value) -> bool {
+    matches!(body["error"]["errors"][0]["reason"].as_str(), Some("rateLimitExceeded" | "userRateLimitExceeded"))
 }
 
-async fn api_error(resp: Response) -> Error {
-    let status = resp.status().as_u16();
-    let body: serde_json::Value = resp.json().await.unwrap_or_default();
+fn api_error(status: StatusCode, body: &serde_json::Value) -> Error {
     let message = body["error"]["message"].as_str().unwrap_or("request failed").to_string();
-    Error::Api { status, message }
+    Error::Api { status: status.as_u16(), message }
 }
 
 /// One vault folder on Drive, usable as a sync [`Remote`].
@@ -496,5 +494,36 @@ impl Remote for DriveVault<'_> {
             })
             .await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sends one request to a server that answers with `answers` in turn.
+    async fn send(answers: &'static [(u16, &'static str)]) -> Result<Response> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            for (status, body) in answers {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = stream.read(&mut [0; 4096]).await;
+                let head = format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                stream.write_all(format!("{head}{body}").as_bytes()).await.unwrap();
+            }
+        });
+        let client = OAuthClient { client_id: "id".into(), client_secret: None };
+        let token = Token { access_token: "t".into(), refresh_token: None, expires_at_ms: i64::MAX };
+        Drive::new(client, token).send(|h| h.get(&url)).await
+    }
+
+    #[tokio::test]
+    async fn retries_rate_limits_but_not_refusals() {
+        const LIMITED: &str = r#"{"error":{"message":"slow down","errors":[{"reason":"userRateLimitExceeded"}]}}"#;
+        const REFUSED: &str = r#"{"error":{"message":"not yours","errors":[{"reason":"insufficientFilePermissions"}]}}"#;
+        assert!(send(&[(403, LIMITED), (200, "{}")]).await.is_ok());
+        let err = send(&[(403, REFUSED), (200, "{}")]).await.unwrap_err();
+        assert_eq!(err.to_string(), "Google Drive error (403): not yours");
     }
 }
