@@ -103,11 +103,13 @@ pub fn read_note(state: State<'_, AppState>, path: String) -> CmdResult<String> 
     state.vault()?.read_text(&path).map_err(err)
 }
 
+/// Saves a note; returns the conflict copy's path if one was needed.
 #[tauri::command(async)]
-pub fn write_note(state: State<'_, AppState>, path: String, content: String) -> CmdResult<()> {
+pub fn write_note(state: State<'_, AppState>, path: String, content: String, base: String) -> CmdResult<Option<String>> {
     let vault = state.vault()?;
-    vault.write_text(&path, &content).map_err(err)?;
-    state.with_mut(|open| open.index.insert_note(&path, content))
+    let copy = asteroid_sync::save_note(&vault, &path, &content, &base).map_err(err)?;
+    state.with_mut(|open| open.index.insert_note(&path, content))?;
+    Ok(copy)
 }
 
 /// Raw bytes (PDFs, images) without JSON encoding overhead.

@@ -8,5 +8,5 @@ pub mod engine;
 pub mod error;
 pub mod gdrive;
 
-pub use engine::{Remote, RemoteEntry, SyncOptions, SyncReport, SyncState, sync};
+pub use engine::{Remote, RemoteEntry, SyncOptions, SyncReport, SyncState, save_note, sync};
 pub use error::{Error, Result};

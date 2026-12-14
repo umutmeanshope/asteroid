@@ -33,7 +33,8 @@ export const api = {
 
   tree: () => invoke<Entry[]>("vault_tree"),
   readNote: (path: string) => invoke<string>("read_note", { path }),
-  writeNote: (path: string, content: string) => invoke<void>("write_note", { path, content }),
+  /** `base` is the text last read or written; returns a conflict copy's path if the file had changed since. */
+  writeNote: (path: string, content: string, base: string) => invoke<string | null>("write_note", { path, content, base }),
   readFile: (path: string) => invoke<ArrayBuffer>("read_file", { path }),
   createNote: (folder: string, name?: string) => invoke<string>("create_note", { folder, name }),
   createFolder: (parent: string, name: string) => invoke<string>("create_folder", { parent, name }),

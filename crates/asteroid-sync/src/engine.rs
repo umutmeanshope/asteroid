@@ -346,6 +346,23 @@ fn ensure_unchanged(vault: &Vault, local: &BTreeMap<String, String>, path: &str)
     Err(Error::Unsafe("edited during the sync; the next sync includes it".into()))
 }
 
+/// Saves an open note. `base` is the text the editor last read or wrote; if
+/// the file holds something else by now (a sync or another app changed it),
+/// that version is kept as a conflict copy, whose path is returned.
+pub fn save_note(vault: &Vault, path: &str, content: &str, base: &str) -> Result<Option<String>> {
+    let mut copy = None;
+    if vault.exists(path) {
+        let disk = vault.read_bytes(path)?;
+        if disk != base.as_bytes() && disk != content.as_bytes() {
+            let to = conflict_path(vault, path)?;
+            vault.write_bytes(&to, &disk)?;
+            copy = Some(to);
+        }
+    }
+    vault.write_text(path, content)?;
+    Ok(copy)
+}
+
 fn conflict_path(vault: &Vault, path: &str) -> Result<String> {
     let stamp = chrono::Local::now().format("%Y-%m-%d %H%M");
     let stem = vault::stem_of(path);
@@ -461,6 +478,23 @@ mod tests {
             f
         };
         assert_eq!(files(&a), files(&b));
+    }
+
+    #[test]
+    fn saving_keeps_changes_the_editor_has_not_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        vault.write_text("Note.md", "v1").unwrap();
+        assert_eq!(save_note(&vault, "Note.md", "v2", "v1").unwrap(), None);
+
+        vault.write_text("Note.md", "synced").unwrap();
+        let copy = save_note(&vault, "Note.md", "v3", "v2").unwrap().unwrap();
+        assert_eq!(vault.read_text("Note.md").unwrap(), "v3");
+        assert_eq!(vault.read_text(&copy).unwrap(), "synced");
+
+        // Same text on both sides, or no file any more: nothing to keep.
+        assert_eq!(save_note(&vault, "Note.md", "v3", "old").unwrap(), None);
+        assert_eq!(save_note(&vault, "New.md", "text", "old").unwrap(), None);
     }
 
     #[tokio::test]

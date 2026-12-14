@@ -25,28 +25,37 @@
   let titleEl: HTMLInputElement | undefined = $state();
 
   let text = "";
+  /** The file's text as this editor last read or wrote it. */
   let lastSaved = "";
   let dirty = false;
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
-  let saving: Promise<void> | null = null;
+  let saving = Promise.resolve();
   let liveTimer: ReturnType<typeof setTimeout> | undefined;
 
-  async function save() {
+  /** Saves run one after another, so each compares with the one before it. */
+  function save() {
     clearTimeout(saveTimer);
-    if (!dirty) return saving ?? undefined;
+    return (saving = saving.then(write));
+  }
+
+  async function write() {
+    if (!dirty) return;
     dirty = false;
     const snapshot = text;
-    saving = api
-      .writeNote(path, snapshot)
-      .then(() => {
-        lastSaved = snapshot;
-        app.syncSoon();
-      })
-      .catch((e) => {
-        dirty = true;
-        app.toast(`Could not save ${stem(path)}: ${message(e)}`, "error");
-      });
-    await saving;
+    try {
+      const copy = await api.writeNote(path, snapshot, lastSaved);
+      lastSaved = snapshot;
+      app.syncSoon();
+      if (copy) {
+        app.toast(`${stem(path)} also changed outside this editor. That version is kept as a separate copy`, "info", {
+          label: "Show",
+          run: () => app.openFile(copy, { newTab: true }),
+        });
+      }
+    } catch (e) {
+      dirty = true;
+      app.toast(`Could not save ${stem(path)}: ${message(e)}`, "error");
+    }
   }
 
   function onChange(doc: string) {
