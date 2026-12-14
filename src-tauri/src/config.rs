@@ -19,8 +19,18 @@ use crate::state::{CmdResult, err};
 pub fn config_dir(app: &AppHandle) -> CmdResult<PathBuf> {
     let release = app.path().app_config_dir().map_err(err)?;
     let dir = if cfg!(debug_assertions) { dev_dir(&release) } else { release };
-    fs::create_dir_all(&dir).map_err(err)?;
+    create_private_dir(&dir).map_err(err)?;
     Ok(dir)
+}
+
+/// Only the user may look inside: the sign-in tokens are in there. Covers
+/// files from earlier versions too. On Windows the app data folder already
+/// is private.
+fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    Ok(())
 }
 
 fn dev_dir(release: &std::path::Path) -> PathBuf {
@@ -115,6 +125,19 @@ impl SyncLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn config_dir_is_closed_to_other_users() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("asteroid-config-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        create_private_dir(&dir).unwrap();
+        let mode = fs::metadata(&dir).unwrap().permissions().mode();
+        fs::remove_dir(&dir).unwrap();
+        assert_eq!(mode & 0o777, 0o700);
+    }
 
     #[test]
     fn sync_links_keep_their_saved_format() {
