@@ -21,7 +21,7 @@ const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
 /** Cell Markdown as typed text: `\|` reads as `|`. */
 const toText = (md: string) => md.replace(/\\\|/g, "|");
 /** Typed text as cell Markdown: pipes escaped, no line breaks. */
-const toMarkdown = (text: string) => text.replace(/\r?\n/g, " ").replace(/(^|[^\\])\|/g, "$1\\|");
+const toMarkdown = (text: string) => text.replace(/\r?\n/g, " ").replace(/\\?\|/g, "\\|");
 
 /** A small inline renderer for cells that aren't being edited. */
 function inlineHtml(md: string): string {
