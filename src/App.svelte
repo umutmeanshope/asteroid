@@ -10,7 +10,6 @@
   import CommandPalette from "./components/CommandPalette.svelte";
   import Settings from "./components/Settings.svelte";
   import PullSheet from "./components/PullSheet.svelte";
-  import GitPullSheet from "./components/GitPullSheet.svelte";
   import HistorySheet from "./components/HistorySheet.svelte";
   import Toasts from "./components/Toasts.svelte";
   import ContextMenu from "./components/ContextMenu.svelte";
@@ -124,9 +123,9 @@
 {:else if app.modal === "settings"}
   <Settings />
 {:else if app.modal === "drive-pull"}
-  <PullSheet />
+  <PullSheet provider="drive" />
 {:else if app.modal === "git-pull"}
-  <GitPullSheet />
+  <PullSheet provider="github" />
 {:else if app.modal === "history"}
   <HistorySheet />
 {/if}

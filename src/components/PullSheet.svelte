@@ -3,43 +3,53 @@
   import { open as openDialog } from "@tauri-apps/plugin-dialog";
   import { message } from "../lib/api";
   import { app } from "../lib/state.svelte";
-  import type { DriveFolder } from "../lib/types";
   import DriveBrowser from "./DriveBrowser.svelte";
   import Icon from "./Icon.svelte";
+  import RepoPicker from "./RepoPicker.svelte";
   import Sheet from "./Sheet.svelte";
 
+  let { provider }: { provider: "drive" | "github" } = $props();
+
+  const git = $derived(provider === "github");
+  const service = $derived(git ? "GitHub" : "Google Drive");
   let busy = $state(false);
 
-  async function pull(folder: DriveFolder) {
+  async function pull(name: string, download: (dest: string) => Promise<void>) {
     const dest = await openDialog({
       directory: true,
-      title: `Choose where to save “${folder.name}”`,
+      title: `Choose where to save “${name}”`,
       defaultPath: await documentDir().catch(() => undefined),
     });
     if (typeof dest !== "string") return;
     busy = true;
     try {
-      await app.pullVault(folder.id, folder.name, dest);
+      await download(dest);
       app.modal = null;
-      app.toast(`Downloaded “${folder.name}”`, "success");
+      app.toast(`Downloaded “${name}”`, "success");
     } catch (e) {
       app.toast(message(e), "error");
     } finally {
       busy = false;
     }
   }
+
+  const action = (name: string) => (busy ? "Downloading…" : `Download “${name}”`);
 </script>
 
-<Sheet label="Open vault from Google Drive" placement="center" width={560} onclose={() => !busy && (app.modal = null)}>
+<Sheet label="Open vault from {service}" placement="center" width={560} onclose={() => !busy && (app.modal = null)}>
   <div class="pull">
     <header>
-      <span class="badge"><Icon name="drive" size={22} stroke={1.5} /></span>
+      <span class="badge" class:git><Icon name={git ? "git" : "drive"} size={22} stroke={git ? 1.6 : 1.5} /></span>
       <div>
-        <h2>Open Vault from Google Drive</h2>
-        <p>Choose the Drive folder that holds your notes. It’s downloaded to this device and kept in sync.</p>
+        <h2>Open Vault from {service}</h2>
+        <p>Choose the {git ? "repository" : "Drive folder"} that holds your notes. It’s downloaded to this device and kept in sync.</p>
       </div>
     </header>
-    <DriveBrowser {busy} action={(name) => (busy ? "Downloading…" : `Download “${name}”`)} onpick={pull} />
+    {#if git}
+      <RepoPicker {busy} action={(repo) => action(repo.name)} onpick={(repo) => pull(repo.name, (dest) => app.cloneVault(repo, dest))} />
+    {:else}
+      <DriveBrowser {busy} {action} onpick={(folder) => pull(folder.name, (dest) => app.pullVault(folder.id, folder.name, dest))} />
+    {/if}
   </div>
 </Sheet>
 
@@ -63,6 +73,9 @@
     background: linear-gradient(160deg, #34c759, #0a9b41);
     color: #fff;
     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
+  }
+  .badge.git {
+    background: linear-gradient(160deg, #48484a, #1c1c1e);
   }
   h2 {
     margin: 0 0 4px;
