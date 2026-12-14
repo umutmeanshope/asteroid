@@ -98,8 +98,8 @@
           if (p.paths.length) void app.importFiles(p.paths);
         }
       }),
-      getCurrentWindow().onCloseRequested(async () => {
-        await app.flushAll();
+      getCurrentWindow().onCloseRequested(async (event) => {
+        if (!(await app.readyToClose())) return event.preventDefault();
         app.saveWorkspace();
       }),
     ];

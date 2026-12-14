@@ -29,17 +29,17 @@
   let lastSaved = "";
   let dirty = false;
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
-  let saving = Promise.resolve();
+  let saving = Promise.resolve(true);
   let liveTimer: ReturnType<typeof setTimeout> | undefined;
 
-  /** Saves run one after another, so each compares with the one before it. */
+  /** Saves run one after another, so each compares with the one before it. Resolves to false on failure. */
   function save() {
     clearTimeout(saveTimer);
     return (saving = saving.then(write));
   }
 
-  async function write() {
-    if (!dirty) return;
+  async function write(): Promise<boolean> {
+    if (!dirty) return true;
     dirty = false;
     const snapshot = text;
     try {
@@ -52,9 +52,11 @@
           run: () => app.openFile(copy, { newTab: true }),
         });
       }
+      return true;
     } catch (e) {
       dirty = true;
       app.toast(`Could not save ${stem(path)}: ${message(e)}`, "error");
+      return false;
     }
   }
 
@@ -146,7 +148,9 @@
 
     return () => {
       disposed = true;
-      void save();
+      // closeVault has saved already; by now another vault may be opening.
+      if (app.vault) void save();
+      else clearTimeout(saveTimer);
       unregister();
       unsubscribe();
       clearTimeout(liveTimer);

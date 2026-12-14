@@ -97,7 +97,7 @@ class AppState {
   /** Tab ids whose new note should focus its title for renaming. */
   focusTitle = new Set<string>();
   private fileListeners = new Set<(paths: string[]) => void>();
-  private flushers = new Set<() => Promise<void> | void>();
+  private flushers = new Set<() => Promise<boolean>>();
   private syncTimer: ReturnType<typeof setInterval> | undefined;
   private media = window.matchMedia("(prefers-color-scheme: dark)");
 
@@ -158,7 +158,7 @@ class AppState {
     if (this.opening) return false;
     this.opening = label;
     try {
-      await this.closeVault();
+      if (!(await this.closeVault())) throw new Error("The open vault still has unsaved edits.");
       await this.afterOpen(await open(), syncNow);
       return true;
     } finally {
@@ -206,9 +206,10 @@ class AppState {
     if (syncNow && info.sync) void this.syncNow();
   }
 
-  async closeVault() {
-    if (!this.vault) return;
-    await this.flushAll();
+  /** Returns false when edits couldn't be saved and the user chose to stay. */
+  async closeVault(): Promise<boolean> {
+    if (!this.vault) return true;
+    if (!(await this.readyToClose())) return false;
     this.saveWorkspace();
     clearInterval(this.syncTimer);
     await api.closeVault();
@@ -220,6 +221,7 @@ class AppState {
     this.tags = [];
     this.expanded = {};
     this.selected = null;
+    return true;
   }
 
   async refresh() {
@@ -244,14 +246,26 @@ class AppState {
     return () => this.fileListeners.delete(listener);
   }
 
-  /** Editors register a flush so pending edits are saved before closing. */
-  registerFlusher(flush: () => Promise<void> | void) {
+  /** Editors register a flush (false: couldn't save) so pending edits are saved before closing. */
+  registerFlusher(flush: () => Promise<boolean>) {
     this.flushers.add(flush);
     return () => this.flushers.delete(flush);
   }
 
-  async flushAll() {
-    await Promise.all([...this.flushers].map((f) => f()));
+  /** Saves all pending edits; false if any couldn't be saved. */
+  async flushAll(): Promise<boolean> {
+    return (await Promise.all([...this.flushers].map((f) => f()))).every(Boolean);
+  }
+
+  /** Saves all pending edits; if that fails, asks whether to lose them. */
+  async readyToClose(): Promise<boolean> {
+    if (await this.flushAll()) return true;
+    return ask("Some edits couldn’t be saved. If you close now, they are lost.", {
+      title: "Close without saving?",
+      kind: "warning",
+      okLabel: "Close Anyway",
+      cancelLabel: "Keep Open",
+    });
   }
 
   // ---------- workspace persistence (per vault, per device) ----------
