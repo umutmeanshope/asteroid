@@ -78,16 +78,18 @@ impl Index {
         if Vault::is_hidden(rel) {
             return;
         }
-        let exists = vault.resolve(rel).map(|p| p.is_file()).unwrap_or(false);
-        self.remove(rel);
-        if exists {
+        if vault.resolve(rel).map(|p| p.is_file()).unwrap_or(false) {
+            self.remove_file(rel);
             self.insert_file(vault, rel, EntryKind::from_path(rel));
-        } else if vault.resolve(rel).map(|p| p.is_dir()).unwrap_or(false) {
+            return;
+        }
+        self.remove(rel);
+        if vault.resolve(rel).map(|p| p.is_dir()).unwrap_or(false) {
             // A folder appeared (e.g. moved in); index everything below it.
             if let Ok(files) = vault.files() {
                 let prefix = format!("{rel}/");
                 for file in files.into_iter().filter(|f| f.path.starts_with(&prefix)) {
-                    self.remove(&file.path);
+                    self.remove_file(&file.path);
                     self.insert_file(vault, &file.path, file.kind);
                 }
             }
@@ -96,16 +98,23 @@ impl Index {
 
     /// Removes a file, or every file below it if it was a folder.
     pub fn remove(&mut self, rel: &str) {
+        if self.remove_file(rel) {
+            return;
+        }
         let prefix = format!("{}/", rel.to_lowercase());
-        let doomed: Vec<String> = self
-            .by_lower_path
-            .iter()
-            .filter(|(lower, _)| **lower == rel.to_lowercase() || lower.starts_with(&prefix))
-            .map(|(_, path)| path.clone())
-            .collect();
+        let doomed: Vec<String> =
+            self.by_lower_path.iter().filter(|(lower, _)| lower.starts_with(&prefix)).map(|(_, path)| path.clone()).collect();
         for path in doomed {
             self.remove_one(&path);
         }
+    }
+
+    /// Removes one file by lookup; scanning for a folder's files is slow when
+    /// many paths change at once. False if `rel` isn't an indexed file.
+    fn remove_file(&mut self, rel: &str) -> bool {
+        let Some(path) = self.by_lower_path.get(&rel.to_lowercase()).cloned() else { return false };
+        self.remove_one(&path);
+        true
     }
 
     fn insert_file(&mut self, vault: &Vault, rel: &str, kind: EntryKind) {
@@ -429,6 +438,31 @@ mod tests {
         assert_eq!(index.resolve("pic.png", "Ideas.md").as_deref(), Some("assets/pic.png"));
         assert_eq!(index.resolve("brainstorm", "x.md").as_deref(), Some("Ideas.md"));
         assert_eq!(index.resolve("Missing", "x.md"), None);
+    }
+
+    #[test]
+    fn refresh_follows_files_and_folders() {
+        let (dir, vault, mut index) = index_with(&[("a/One.md", "[[Two]]"), ("a/b/Two.md", ""), ("ab.md", "")]);
+        let paths = |index: &Index| {
+            let mut paths: Vec<_> = index.paths().map(String::from).collect();
+            paths.sort();
+            paths
+        };
+        // Only the case of the name changed.
+        std::fs::rename(dir.path().join("ab.md"), dir.path().join("AB.md")).unwrap();
+        index.refresh(&vault, "AB.md");
+        assert_eq!(paths(&index), ["AB.md", "a/One.md", "a/b/Two.md"]);
+        // A folder moves: gone under the old name, indexed under the new one.
+        std::fs::rename(dir.path().join("a"), dir.path().join("c")).unwrap();
+        index.refresh(&vault, "a");
+        index.refresh(&vault, "c");
+        index.refresh(&vault, "c");
+        assert_eq!(paths(&index), ["AB.md", "c/One.md", "c/b/Two.md"]);
+        assert_eq!(index.backlinks("c/b/Two.md").len(), 1);
+        std::fs::remove_file(dir.path().join("c/One.md")).unwrap();
+        index.refresh(&vault, "c/One.md");
+        assert_eq!(paths(&index), ["AB.md", "c/b/Two.md"]);
+        assert!(index.backlinks("c/b/Two.md").is_empty());
     }
 
     #[test]
