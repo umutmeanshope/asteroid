@@ -46,8 +46,13 @@ fn load_drive(app: &AppHandle) -> CmdResult<(Drive, Option<String>)> {
     Ok((Drive::new(oauth_client(app)?, stored.token), stored.email))
 }
 
-/// Persists the (possibly refreshed) token after a Drive session.
+/// Persists the (possibly refreshed) token after a Drive session, unless the
+/// user disconnected or switched accounts while it ran.
 fn save_drive(app: &AppHandle, drive: &Drive, email: Option<String>) -> CmdResult<()> {
+    let stored: Option<StoredToken> = config::read_json(app, GOOGLE_TOKEN);
+    if stored.is_none_or(|s| s.email != email) {
+        return Ok(());
+    }
     config::write_json(app, GOOGLE_TOKEN, &StoredToken { token: drive.token().clone(), email })
 }
 
@@ -75,7 +80,8 @@ pub async fn gdrive_connect(app: AppHandle) -> CmdResult<String> {
     .map_err(err)?;
     let mut drive = Drive::new(client, token);
     let email = drive.user_email().await.map_err(err)?;
-    save_drive(&app, &drive, Some(email.clone()))?;
+    let stored = StoredToken { token: drive.token().clone(), email: Some(email.clone()) };
+    config::write_json(&app, GOOGLE_TOKEN, &stored)?;
     Ok(email)
 }
 
