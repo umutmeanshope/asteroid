@@ -202,7 +202,7 @@ fn markdown_link(s: &str, line: usize) -> Option<(Link, usize)> {
     }
     let rest = &s[close + 2..];
     let end = rest.find(')')?;
-    let dest = rest[..end].trim().trim_start_matches('<').trim_end_matches('>');
+    let dest = without_title(rest[..end].trim()).trim_start_matches('<').trim_end_matches('>');
     if dest.is_empty() || dest.contains("://") || dest.starts_with('#') || dest.starts_with("mailto:") {
         return None;
     }
@@ -212,6 +212,12 @@ fn markdown_link(s: &str, line: usize) -> Option<(Link, usize)> {
         None => (dest, None),
     };
     Some((Link { target, heading, embed: false, line }, close + 3 + end))
+}
+
+/// The destination in `dest "title"`.
+pub(crate) fn without_title(dest: &str) -> &str {
+    let title = [" \"", " '"].iter().filter_map(|quote| dest.find(quote)).min();
+    title.map_or(dest, |at| dest[..at].trim_end())
 }
 
 pub fn percent_decode(s: &str) -> String {
@@ -274,6 +280,13 @@ mod tests {
         let targets: Vec<_> = p.links.iter().map(|l| (l.target.as_str(), l.embed, l.line)).collect();
         assert_eq!(targets, [("Note A", false, 0), ("pic.png", true, 0), ("Folder/B C.md", false, 4)]);
         assert_eq!(p.links[0].heading.as_deref(), Some("Intro"));
+    }
+
+    #[test]
+    fn markdown_links_may_have_titles() {
+        let p = parse("[a](A.md \"the 'A' (first)\") [b](<B c.md> 'b') [c](Sub/C%20d.md#Part \"c\") [d](It's.md)\n");
+        let targets: Vec<_> = p.links.iter().map(|l| l.target.as_str()).collect();
+        assert_eq!(targets, ["A.md", "B c.md", "Sub/C d.md", "It's.md"]);
     }
 
     #[test]

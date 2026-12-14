@@ -213,7 +213,7 @@ fn scan_line(line: &str, masked: &str, base: usize, out: &mut Vec<LinkSpan>) {
             if let Some(len) = masked[dest_start..].find(')') {
                 let raw = &line[dest_start..dest_start + len];
                 let lead = raw.len() - raw.trim_start().len();
-                let trimmed = raw.trim();
+                let trimmed = parse::without_title(raw.trim());
                 let angle = trimmed.starts_with('<') && trimmed.ends_with('>');
                 let dest = if angle { &trimmed[1..trimmed.len() - 1] } else { trimmed };
                 let path_len = dest.find('#').unwrap_or(dest.len());
@@ -308,6 +308,14 @@ mod tests {
         );
         assert_eq!(rewritten(&edits, "Ideas/Sub/Deep.md"), "[up](../Final%20Version.md)");
         assert_eq!(edits.len(), 2, "the renamed note itself has no links to fix");
+    }
+
+    #[test]
+    fn renaming_keeps_link_titles() {
+        let (_d, index) = index_with(&[("Draft.md", ""), ("Home.md", "[a](Draft.md \"My (first) draft\") [b](<Draft.md> 'b')")]);
+        let edits = plan(&index, &[("Draft.md".into(), "Final.md".into())]);
+        assert_eq!(rewritten(&edits, "Home.md"), "[a](Final.md \"My (first) draft\") [b](<Final.md> 'b')");
+        assert_eq!(index.backlinks("Draft.md").len(), 2);
     }
 
     #[test]
