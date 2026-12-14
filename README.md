@@ -170,6 +170,7 @@ AppImage step fails.
 cargo test --workspace                  # Rust tests
 cargo clippy --workspace --all-targets  # lints
 npm run check                           # Svelte and TypeScript checks
+npm test                                # table editing tests
 ```
 
 Development builds (`npm run tauri dev`) keep their own settings, recent vaults and sign-ins

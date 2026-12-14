@@ -10,7 +10,7 @@ import { syntaxTree } from "@codemirror/language";
 import { type EditorState, type Extension, type Range, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { tableMenu } from "./contextMenu";
-import { type Align, type TableAt, appendRow, focusRequests, setCell, tableAt } from "./table";
+import { type Align, type TableAt, appendRow, focusRequests, setCell, tableAt, toMarkdown, toText } from "./table";
 
 export interface TableWidgetConfig {
   hideMarkup: boolean;
@@ -18,10 +18,6 @@ export interface TableWidgetConfig {
 }
 
 const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-/** Cell Markdown as typed text: `\|` reads as `|`. */
-const toText = (md: string) => md.replace(/\\\|/g, "|");
-/** Typed text as cell Markdown: pipes escaped, no line breaks. */
-const toMarkdown = (text: string) => text.replace(/\r?\n/g, " ").replace(/\\?\|/g, "\\|");
 
 /** A small inline renderer for cells that aren't being edited. */
 function inlineHtml(md: string): string {

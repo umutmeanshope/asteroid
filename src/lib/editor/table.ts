@@ -28,6 +28,11 @@ export interface TableAt {
   col: number;
 }
 
+/** Cell Markdown as typed text: `\|` reads as `|`. */
+export const toText = (md: string) => md.replace(/\\\|/g, "|");
+/** Typed text as cell Markdown: pipes escaped, no line breaks. */
+export const toMarkdown = (text: string) => text.replace(/\r?\n/g, " ").replace(/\\?\|/g, "\\|");
+
 const DELIMITER = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 
 /** Positions of the `|` separators in a row, skipping `\|` and code spans. */
