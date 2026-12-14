@@ -82,7 +82,7 @@ dependencies = [
 
 [[package]]
 name = "asteroid"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "asteroid-core",
  "asteroid-git",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "asteroid-core"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "ammonia",
  "pulldown-cmark",
@@ -119,7 +119,7 @@ dependencies = [
 
 [[package]]
 name = "asteroid-git"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "chrono",
  "git2",
@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "asteroid-sync"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "asteroid-core",
  "base64 0.22.1",
