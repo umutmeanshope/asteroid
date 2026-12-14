@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use asteroid_core::Vault;
-use asteroid_core::vault::{META_DIR, join};
+use asteroid_core::vault::{META_DIR, join, write_atomic};
 use tauri::{AppHandle, Manager};
 
 use crate::state::{CmdResult, err};
@@ -51,9 +51,7 @@ pub fn read_json<T: DeserializeOwned>(app: &AppHandle, name: &str) -> Option<T> 
 
 pub fn write_json<T: Serialize>(app: &AppHandle, name: &str, value: &T) -> CmdResult<()> {
     let path = config_dir(app)?.join(name);
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, serde_json::to_vec_pretty(value).map_err(err)?).map_err(err)?;
-    fs::rename(tmp, path).map_err(err)
+    write_atomic(&path, &serde_json::to_vec_pretty(value).map_err(err)?).map_err(err)
 }
 
 pub fn remove(app: &AppHandle, name: &str) -> CmdResult<()> {

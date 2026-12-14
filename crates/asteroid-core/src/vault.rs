@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
@@ -219,25 +220,13 @@ impl Vault {
         self.write_bytes(rel, content.as_bytes())
     }
 
-    /// Writes atomically: the data lands in a sibling temp file first and is
-    /// then renamed over the destination, so a crash never leaves a torn note.
+    /// Writes atomically (see [`write_atomic`]), creating missing folders.
     pub fn write_bytes(&self, rel: &str, data: &[u8]) -> Result<()> {
         let path = self.resolve(rel)?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let file_name = path
-            .file_name()
-            .ok_or_else(|| Error::InvalidName(rel.to_string()))?
-            .to_string_lossy();
-        let tmp = path.with_file_name(format!(".{file_name}.tmp"));
-        {
-            let mut file = fs::File::create(&tmp)?;
-            file.write_all(data)?;
-            file.sync_all()?;
-        }
-        fs::rename(&tmp, &path)?;
-        Ok(())
+        write_atomic(&path, data)
     }
 
     /// Creates a new note in `folder`, picking a free name based on `name`.
@@ -376,6 +365,23 @@ pub fn extension(rel: &str) -> Option<String> {
     (i > 0).then(|| name[i + 1..].to_lowercase())
 }
 
+/// Writes atomically: the data lands in a sibling temp file first and is then
+/// renamed over the destination, so a crash never leaves a torn file. One
+/// write at a time, because two writes of a file would share the temp file.
+pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let file_name = path.file_name().ok_or_else(|| Error::InvalidName(path.display().to_string()))?.to_string_lossy();
+    let tmp = path.with_file_name(format!(".{file_name}.tmp"));
+    {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+    }
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 /// Names must work inside links (`#`, `^`, `|` and brackets have a meaning
 /// there) and on every system the vault may sync to (Windows is strictest).
 fn validate_name(name: &str) -> Result<()> {
@@ -443,6 +449,19 @@ mod tests {
         // A note that already has such a name can still be fixed.
         vault.write_text("C#.md", "").unwrap();
         assert_eq!(vault.rename("C#.md", "C sharp.md").unwrap(), "C sharp.md");
+    }
+
+    #[test]
+    fn overlapping_writes_all_succeed() {
+        let (_dir, vault) = vault();
+        std::thread::scope(|s| {
+            for n in 0..8 {
+                let vault = &vault;
+                s.spawn(move || (0..20).for_each(|_| vault.write_text("Note.md", &n.to_string().repeat(50_000)).unwrap()));
+            }
+        });
+        let text = vault.read_text("Note.md").unwrap();
+        assert!(text.len() == 50_000 && text.bytes().all(|b| b == text.as_bytes()[0]), "torn note");
     }
 
     #[test]
