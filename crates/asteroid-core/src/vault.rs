@@ -376,13 +376,15 @@ pub fn extension(rel: &str) -> Option<String> {
     (i > 0).then(|| name[i + 1..].to_lowercase())
 }
 
+/// Names must work inside links (`#`, `^`, `|` and brackets have a meaning
+/// there) and on every system the vault may sync to (Windows is strictest).
 fn validate_name(name: &str) -> Result<()> {
-    let bad = name.is_empty()
-        || name == "."
-        || name == ".."
-        || name.starts_with('.')
-        || name.chars().any(|c| matches!(c, '/' | '\\' | '\0' | ':'));
-    if bad { Err(Error::InvalidName(name.to_string())) } else { Ok(()) }
+    const FORBIDDEN: &str = r#"/\:*?"<>|#^[]"#;
+    let bad = name.is_empty() || name.starts_with('.') || name.chars().any(|c| c.is_control() || FORBIDDEN.contains(c));
+    if bad {
+        return Err(Error::InvalidName(format!("“{name}”. Names can't start with a dot or contain {FORBIDDEN}")));
+    }
+    Ok(())
 }
 
 /// Allows case-only renames on case-insensitive filesystems.
@@ -427,6 +429,20 @@ mod tests {
         assert_eq!(vault.create_note("", None).unwrap(), "Untitled 1.md");
         vault.create_folder("", "Projects").unwrap();
         assert_eq!(vault.create_note("Projects", Some("Plan")).unwrap(), "Projects/Plan.md");
+    }
+
+    #[test]
+    fn rejects_names_that_break_links_or_other_systems() {
+        let (_dir, vault) = vault();
+        vault.write_text("Plan.md", "").unwrap();
+        for name in ["", ".hidden", "..", "C# notes", "A|B", "a]]b", "[x", "^id", "Why?", "a:b", "a/b", "a\\b", "a\nb"] {
+            assert!(vault.create_note("", Some(name)).is_err() || name.is_empty(), "{name:?}");
+            assert!(vault.rename("Plan.md", name).is_err(), "{name:?}");
+        }
+        assert_eq!(vault.rename("Plan.md", "v1.2 (final) – ü & co.md").unwrap(), "v1.2 (final) – ü & co.md");
+        // A note that already has such a name can still be fixed.
+        vault.write_text("C#.md", "").unwrap();
+        assert_eq!(vault.rename("C#.md", "C sharp.md").unwrap(), "C sharp.md");
     }
 
     #[test]
